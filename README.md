@@ -94,6 +94,7 @@ All of these are off by default.
 | feature | how to turn it on | notes |
 |---|---|---|
 | MTP drafting with temperature > 0 | `--mtp 1` and `VELTRA_MTP_SAMP=1` (draft the most likely token) or `2` (draft a sampled token) | rejection sampling keeps the output distribution; the text differs from a run without it at the same seed. Short smoke test on Qwen3.6 only |
+| EAGLE-3 drafting with temperature > 0 | `--eagle3-draft FILE` (veltra-gen and veltra-server) and `VELTRA_EAGLE3_SAMP=1` (tree: `VELTRA_Q4_TREE=1`; `VELTRA_EAGLE3_SAMP_MTP=0` runs the drafter without the MTP root candidates) | the drafter only proposes; every emitted token is drawn from a verified target row, so the output marginal is plain sampling and the text differs from a draft-free run at the same seed. Measures +2.6 % mean with `VELTRA_Q4_TREE_KMAX_SAMP=6 VELTRA_Q4_TREE_RTH_SAMP=0.30 VELTRA_Q4_TREE_CTH_SAMP=0.35`, nothing with the greedy pins. In a veltra-server launch of the same model the same tree measured **−7 to −11 % greedy, neutral to −10 % sampling** while the bench launch gained +15 % / +3 % on that very file — the surrounding launch config decides, so the flag stays off by default and the drafter has to be asked for by name ([§7](benchmarks/results/eagle3-sampling-2026-12-22/SAMPLING_RESULTS.md)). The greedy-calibrated pruning pins get sampling overrides (`VELTRA_Q4_TREE_RTH_SAMP` / `_CTH_SAMP` / `_SIB_SAMP` / `_SIBMIN_SAMP` / `_FAST_SAMP` / `_KMAX_SAMP` / `_KMAX_HI_SAMP` / `_DEPTH_SAMP`, `VELTRA_EAGLE3_STOP_SAMP` / `_CUM_SAMP`) |
 | screened output head with temperature > 0 | `VELTRA_SAMP_SCREEN=1` together with `--screen-head` or `--apex` | an approximation: tokens outside the screened set get no probability |
 | larger request bodies | `VELTRA_BODY_MB=N` (1 to 256) for `/v1/chat/completions` and `/v1/completions`, default 1 MiB | the body is read before the token check, so raise it only on a trusted network |
 | MTP fusion weights in f16 | `--mtp-fc f16` on `python/export_qwen4_stream.py` | no full conversion was run with this option yet |
@@ -195,8 +196,18 @@ VELTRA_Q4_TREE_NG_MATCH=3 VELTRA_Q4_TREE_NG_REACH=0.0 \
 ```sh
 curl -L -o qwen4_eagle3_v5_d_v32768_i2560.e3 \
   https://huggingface.co/mrretslav/veltra-qwen4-35b-a3b-eagle3-v5/resolve/main/qwen4_eagle3_v5_d_v32768_i2560.e3
-# Pass to veltra-gen with:
+# Pass to veltra-gen or veltra-server (also via `veltra serve`) with:
 --eagle3-draft qwen4_eagle3_v5_d_v32768_i2560.e3
+```
+
+Served, with the same flag (it is server-wide — there is no request field, and a missing file stops the
+start instead of running without the drafter; `GET /v1/veltra/info` reports `eagle3_draft`):
+
+```sh
+veltra serve qwen4-35b-a3b-q4kxl.vlt --host 0.0.0.0 --port 8082 --threads 8 \
+  --eagle3-draft qwen4_eagle3_v5_d_v32768_i2560.e3
+# requests at temperature > 0 need VELTRA_EAGLE3_SAMP=1 too (lossless, but the tree pins want widening:
+# VELTRA_Q4_TREE_KMAX_SAMP=6 VELTRA_Q4_TREE_RTH_SAMP=0.30 VELTRA_Q4_TREE_CTH_SAMP=0.35)
 ```
 
 ---

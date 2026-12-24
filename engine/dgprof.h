@@ -113,13 +113,13 @@ inline void dg_reset() {
     s.cur = DG_OVERIG; s.cls = 0; s.lock = 0; s.t_reset = s.t_last = dg_now();
 }
 // close the accounting and print everything as DG lines on stderr
-inline void dg_finish(double wall_ms_independent, int tokens, int verify_passes) {
+inline void dg_print(const char* tag) {
     DgState& s = dgs();
     if (!s.on) return;
     dg_switch(DG_OVERIG);
     const double total_ms = (double)(s.t_last - s.t_reset) / 1e6;
-    std::fprintf(stderr, "DGSUM wall_independent_ms=%.3f accounted_ms=%.3f tokens=%d verify_passes=%d mtp_calls=%ld exbytes_mtp=%.0f roll_calls=%ld roll_partial=%ld roll_ntok=%ld\n",
-                 wall_ms_independent, total_ms, tokens, verify_passes, s.mtp_calls, s.exbytes_mtp, s.roll_calls, s.roll_partial, s.roll_ntok);
+    std::fprintf(stderr, "DGSUM tag=%s accounted_ms=%.3f mtp_calls=%ld roll_calls=%ld roll_partial=%ld roll_ntok=%ld\n",
+                 tag, total_ms, s.mtp_calls, s.roll_calls, s.roll_partial, s.roll_ntok);
     for (int c = 0; c < DG_NCLS; c++) {
         double tc = 0; for (int p = 0; p < DG_N; p++) tc += s.ns[c][p];
         if (tc <= 0 && s.passes[c] == 0) continue;
@@ -147,7 +147,10 @@ inline void dg_finish(double wall_ms_independent, int tokens, int verify_passes)
         std::fprintf(stderr, "EXPERT_AUDIT {\"slots\":%ld,\"uniq\":%ld,\"avg_tok_per_ex\":%.3f,\"touched\":%zu,\"total_ex\":%zu,\"top25_pct\":%.2f,\"top10_pct\":%.2f,\"pass_overlap_pct\":%.2f}\n",
                      s.audit_slots, s.audit_uniq, s.audit_uniq ? (double)s.audit_slots / s.audit_uniq : 0.0, nz.size(), s.ex_hits.size(), t25, t10, ovp);
     }
-    s.on = false;
+}
+inline void dg_finish(double wall_ms_independent, int tokens, int verify_passes) {
+    dg_print("full");
+    dgs().on = false;
 }
 
 }  // namespace lb

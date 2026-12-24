@@ -33,5 +33,10 @@ k1=$(tokens "$f" --spec 0 --moe-k 1); k1s=$(tokens "$f" --spec 1 --lookup-n 8 --
 if [ -n "$k1" ] && [ "$k1" != "$base" ]; then ok "moe-k 1 really changes the routing"; else bad "moe-k had no effect"; fi
 if [ "$k1" = "$k1s" ]; then ok "moe-k with speculation is token-exact"; else bad "moe-k + speculation differ"; fi
 
+# Sampling with speculation must keep the target's output distribution: pooled token marginals over many
+# seeds, drafts on vs off (one-hot copy drafts and neural drafts with their q). The tolerance is the same
+# distance measured between two disjoint seed blocks of the draft-free arm (the sampling noise floor).
+if python3 tests/samp_neutrality.py --bin "$BIN" --model "$M/ci_moe.vlt" --seeds 80; then ok "sampling marginals unchanged by speculation"; else bad "sampling speculation changed the output distribution"; fi
+
 echo "ci_checks: $fails failures"
 [ $fails -eq 0 ]

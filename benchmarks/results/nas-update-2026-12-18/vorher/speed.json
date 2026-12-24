@@ -1,0 +1,64 @@
+{
+  "label": "vorher",
+  "model": "Qwen/Qwen4-35B-A3B",
+  "reps": 3,
+  "max_tokens": 128,
+  "load_start": 1.04150390625,
+  "contexts": {
+    "ctx0": {
+      "prompt_tokens": 65,
+      "completion_tokens": 128,
+      "decode_tok_s": 29.72,
+      "pp_tok_s": 98.89,
+      "prefill_s": 0.65,
+      "wall_s": 4.96,
+      "decode_all": [
+        18.02,
+        29.72,
+        32.73
+      ],
+      "completion_all": [
+        128,
+        128,
+        128
+      ]
+    },
+    "ctx500": {
+      "prompt_tokens": 527,
+      "completion_tokens": 128,
+      "decode_tok_s": 31.71,
+      "pp_tok_s": 157.16,
+      "prefill_s": 3.35,
+      "wall_s": 7.23,
+      "decode_all": [
+        27.02,
+        33.03,
+        31.71
+      ],
+      "completion_all": [
+        128,
+        128,
+        128
+      ]
+    },
+    "ctx2000": {
+      "prompt_tokens": 2091,
+      "completion_tokens": 128,
+      "decode_tok_s": 27.24,
+      "pp_tok_s": 166.82,
+      "prefill_s": 12.63,
+      "wall_s": 17.33,
+      "decode_all": [
+        26.89,
+        27.24,
+        28.94
+      ],
+      "completion_all": [
+        128,
+        128,
+        128
+      ]
+    }
+  },
+  "load_end": 7.34814453125
+}

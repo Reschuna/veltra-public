@@ -67,6 +67,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <fstream>   // --eagle3-draft: fail fast when the drafter file is missing
 #include <optional>
 #include <random>
 #include <string>
@@ -146,6 +147,8 @@ struct Options {
     bool mtp = false;       // --mtp [0|1]: native MTP drafts for greedy requests (models with an MTP block; request field "mtp" overrides)
     int mtp_k = 0;          // --mtp-k N (1..7; 0 = preset default: 6 for --apex-turbo, else 2)
     bool adaptive_draft = false;   // --adaptive-draft [0|1]: MTP draft length chosen per pass by Early-Stop (p1 < 0.50 or chain prob < 0.30) + Deep-Push (up to 14); greedy requests only
+    std::string eagle3_draft;      // --eagle3-draft PATH: L3-resident EAGLE-3 drafter (.e3) for the Q4 tree verifier (speculative.cpp).
+                                   // Server-wide on purpose: a request must not choose a file path.
     std::string profile_drafter;   // --profile-drafter PATH: append one JSONL line per MTP draft step (offline analysis)
     int search_n = 1;       // --search-n N: default test-time search width (request field "search_n" overrides; 1 = off)
     int lookup_n = 0;       // --lookup-n K: prompt-lookup (n-gram) drafting with up to K tokens per verify pass (0 = engine default)
@@ -492,6 +495,7 @@ ChatRequest parse_chat(const Json& root, const Server& srv) {
     const int def_mtp_k = srv.opt.mtp_k > 0 ? srv.opt.mtp_k : (srv.opt.apex_turbo ? 6 : 2);
     cr.gen.spec.mtp_k = static_cast<int>(opt_int(root, "mtp_k", 1, 7).value_or(def_mtp_k));
     cr.gen.spec.adaptive_draft = srv.opt.adaptive_draft;   // server-wide; acts only on greedy MTP requests
+    cr.gen.spec.eagle3_draft = srv.opt.eagle3_draft;       // server-wide; no request field (path must not come from the client)
     cr.gen.spec.profile_drafter = srv.opt.profile_drafter;
     cr.gen.n_threads = static_cast<int>(opt_int(root, "n_threads", 0, kMaxThreads).value_or(srv.opt.threads));
     if (srv.opt.lookup_n > 0) {
@@ -2724,6 +2728,7 @@ void route(Server& srv, sock_t c, const lbhttp::Request& req) {
                       ",\"mtp_enabled\":" + (srv.opt.mtp ? "true" : "false") +
                       ",\"mtp_k\":" + itos(srv.opt.mtp_k > 0 ? srv.opt.mtp_k : 6) +
                       ",\"adaptive_draft\":" + (srv.opt.adaptive_draft ? "true" : "false") +
+                      ",\"eagle3_draft\":" + (srv.opt.eagle3_draft.empty() ? "false" : "true") +
                       ",\"dn_f16\":" + (dn_f16 ? "true" : "false") +
                       ",\"cpu_isa\":" + q(isa) +
                       ",\"active_p_cores\":" + itos(active_p) +
@@ -2968,6 +2973,9 @@ void usage(std::FILE* f) {
                  "  --apex-exact APEX, lossless: same greedy tokens as --pareto-max (top-6 experts), faster through EAGLE-3 drafts.\n"
                  "  --apex-turbo APEX + geometric 0.85^t Batch-Mass MoE routing (tau=0.20, min-k=4, edge=4, prot=1, --mtp-k 6; env overrides win)\n"
                  "  --apex-eagle FILE  EAGLE-3 drafter (.egl, scripts/eagle_convert.py); default: <model name>.egl next to the model\n"
+                 "  --eagle3-draft FILE  L3-resident EAGLE-3 drafter (.e3, ~37 MB) for the Qwen4 tree verifier (--apex with VELTRA_Q4_TREE=1).\n"
+                 "               Greedy requests always; at temperature > 0 only with VELTRA_EAGLE3_SAMP=1 (lossless: the tree draws its path\n"
+                 "               from verified target rows, the same one-hot rule as --mtp sampling). Server-wide, no request field.\n"
                  "  --apex-tune  measure the verify-cost timings of this machine again (also done on first use, cached in the data folder)\n"
                  "  --apex-dtc [0|1]  diff-tracking copy drafts on/off (on in --apex). Without --threads APEX uses the physical\n"
                  "               (performance) cores; explicit flags (--moe-k, ...) win.\n"
@@ -3120,6 +3128,10 @@ ArgResult parse_args(int argc, char** argv, Options& o, std::string& err) {
             veltra_set_env("VELTRA_APEX_DTC_EDGE", on ? "1" : "0");
         } else if (a == "--apex-eagle" && i + 1 < argc) {   // EAGLE-3 drafter (apex_eagle.h)
             veltra_set_env("VELTRA_APEX_EAGLE", argv[++i]);
+        } else if (a == "--eagle3-draft" && i + 1 < argc) {   // L3-resident EAGLE-3 drafter for the Qwen4 tree verifier
+            o.eagle3_draft = argv[++i];                       // (speculative.cpp); absent/empty = off
+            std::ifstream f(o.eagle3_draft);                  // fail fast: an operator who asks for the drafter
+            if (!f) { err = "eagle3 drafter not found: " + o.eagle3_draft; return ArgResult::Error; }   // must not silently run without it
         } else if (a == "--apex") {
             o.apex = lb::ApexMode::Fast; o.pareto_max = true;
         } else if (a == "--apex-exact") {

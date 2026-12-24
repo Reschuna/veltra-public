@@ -1,0 +1,41 @@
+{
+  "out": {
+    "code": {
+      "decode_all": [
+        14.24,
+        16.34,
+        17.48
+      ],
+      "median": 16.34,
+      "n_out": 256
+    },
+    "math": {
+      "decode_all": [
+        16.01,
+        17.1,
+        18.26
+      ],
+      "median": 17.1,
+      "n_out": 256
+    },
+    "text": {
+      "decode_all": [
+        15.68,
+        16.87,
+        17.33
+      ],
+      "median": 16.87,
+      "n_out": 256
+    },
+    "long": {
+      "decode_all": [
+        15.69,
+        17.4,
+        17.58
+      ],
+      "median": 17.4,
+      "n_out": 256
+    }
+  },
+  "mean_decode_tok_s": 16.66
+}

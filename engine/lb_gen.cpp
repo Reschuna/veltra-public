@@ -726,7 +726,7 @@ int main(int argc, char** argv) {
             for (int T : tl) {
                 std::vector<int> tk(T, ids[0]);
                 if (a.count("--bench-real")) for (int i = 0; i < T; i++) tk[i] = ids[(size_t)(i * 7 + 3) % ids.size()];   // distinct real tokens (realistic expert union) instead of one repeated id
-                ForwardOpts fo; fo.logits_from = 0; fo.greedy = true;
+                ForwardOpts fo; fo.logits_from = (T > 16) ? (1 << 30) : 0; fo.greedy = true;   // T>16: head rows would overflow lg[16*vocab] — prefill needs no head rows
                 for (int w = 0; w < 3; w++) model.forward(tk.data(), T, pos, fo, lg.data());
                 std::vector<double> ms;
                 for (int r = 0; r < 7; r++) {

@@ -1,0 +1,2 @@
+[vision] img 448x448 -> 196 tok: enc=894ms threads=8
+[vision] img 896x896 -> 784 tok: enc=4815ms threads=8

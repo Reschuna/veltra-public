@@ -248,9 +248,21 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
     m_.aux_layers.clear();
     if (eag) m_.aux_layers = {2, 24, 45};
 
-    // L3-resident EAGLE-3 drafter (--eagle3-draft PATH): greedy only, replaces MTP/chain/REST
+    // L3-resident EAGLE-3 drafter (--eagle3-draft PATH): replaces MTP/chain/REST drafts.
+    // VELTRA_EAGLE3_SAMP (env_get adds the VELTRA_ prefix): 0 = greedy passes only (behaviour before this change),
+    // 1 = the drafter also proposes at temperature > 0. It still only PROPOSES its own argmax (mapped to target ids);
+    // acceptance stays the speculative rule with a one-hot draft: accept the proposal d with p_target(d), on rejection
+    // draw from (p - 1_d)+ renormalized. In the Q4 tree the walk draws the target row instead of taking its argmax
+    // (see tree_mode), so every emitted token comes fresh out of a verified target row and the output marginal is
+    // plain sampling - not bit-identical to a draft-free run at the same seed, because the rng advances per visited node.
+    static const int e3_samp_mode = lb::env_get("EAGLE3_SAMP") ? std::atoi(lb::env_get("EAGLE3_SAMP")) : 0;
+    const bool e3_samp = e3_samp_mode > 0 && !greedy;
+    // with the tree open under sampling, the MTP head keeps proposing its root candidates too (cheap: one MTP step,
+    // same one-hot acceptance). VELTRA_EAGLE3_SAMP_MTP=0 gives EAGLE-3 alone (MTP step still runs for its K/V).
+    static const int e3_samp_mtp = lb::env_get("EAGLE3_SAMP_MTP") ? std::atoi(lb::env_get("EAGLE3_SAMP_MTP")) : 1;
+    const bool e3_only = e3_samp && e3_samp_mtp == 0;   // sampling only: greedy passes keep their pins
     EagleDrafter* eag_l3 = nullptr;
-    if (!so.eagle3_draft.empty() && greedy && opt.sampling.top_p >= 1.f && opt.sampling.top_k <= 0) {
+    if (!so.eagle3_draft.empty() && (screen_ok || e3_samp)) {
         static std::unique_ptr<EagleDrafter> l3_inst;
         static std::string l3_path;
         static Transformer* l3_owner = nullptr;
@@ -277,7 +289,12 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
         if (eag_l3->covers(prompt, reuse)) {
             eag_l3->rewind(reuse);
             m_.aux_layers = eag_l3->aux_layers();
+            if (e3_samp)
+                std::fprintf(stderr, "[eagle3-l3] request: slot=%d prompt=%zu cached=%d sampling T=%.2f -> drafter ON (VELTRA_EAGLE3_SAMP=%d, MTP roots %s)\n",
+                             kv_slot, prompt.size(), reuse, opt.sampling.temperature, e3_samp_mode, e3_only ? "off" : "on");
         } else {
+            if (e3_samp) std::fprintf(stderr, "[eagle3-l3] drafter not used for this sampling request: draft-state-reaches-%d-of-cached (cached=%d slot=%d)\n",
+                                      eag_l3->reach(prompt), reuse, kv_slot);
             eag_l3 = nullptr;
         }
     }
@@ -523,6 +540,12 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
     static const int adapt_kbase_env = lb::env_get("ADAPT_KBASE") ? std::atoi(lb::env_get("ADAPT_KBASE")) : -1;
     static const int adapt_kmax = lb::env_get("ADAPT_KMAX") ? std::clamp(std::atoi(lb::env_get("ADAPT_KMAX")), 1, kMtpMax) : 14;
     static const int adapt_ngram = lb::env_get("ADAPT_NGRAM") ? std::atoi(lb::env_get("ADAPT_NGRAM")) : 0;
+    // VELTRA_EAGLE3_SAMP: the EAGLE-3 chain-depth rule is calibrated on greedy acceptance. Under sampling the target
+    // hits a proposed token less often (the draw, not the argmax, decides), so the same draft confidence buys fewer
+    // accepted tokens. VELTRA_EAGLE3_STOP_SAMP / VELTRA_EAGLE3_CUM_SAMP override the two cut thresholds for sampling
+    // requests; the default is the greedy value, so a sampling arm starts structurally identical and is retuned by measurement.
+    static const float e3s_stop = lb::env_get("EAGLE3_STOP_SAMP") ? (float)std::atof(lb::env_get("EAGLE3_STOP_SAMP")) : adapt_stop;
+    static const float e3s_cum = lb::env_get("EAGLE3_CUM_SAMP") ? (float)std::atof(lb::env_get("EAGLE3_CUM_SAMP")) : adapt_cum;
     // VELTRA_MTP_SAMP: the early-stop / deep-push thresholds are greedy-calibrated; under sampling the
     // MTP head is knowingly uncertain (it trains on the argmax, not the target distribution) and runs
     // too many passes without a draft. Relaxed sampling thresholds (overridable via env).
@@ -644,10 +667,22 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
             static const int t_kmax_hi = lb::env_get("Q4_TREE_KMAX_HI") ? std::clamp(std::atoi(lb::env_get("Q4_TREE_KMAX_HI")), 0, 12) : 0;
             static const float t_hi_reach = lb::env_get("Q4_TREE_HI_REACH") ? (float)std::atof(lb::env_get("Q4_TREE_HI_REACH")) : 0.68f;
             static const int t_adapt = lb::env_get("Q4_TREE_ADAPT") ? std::atoi(lb::env_get("Q4_TREE_ADAPT")) : 0;
+            // VELTRA_EAGLE3_SAMP: same story as the chain thresholds - the tree pruning pins are greedy-calibrated.
+            // *_SAMP envs override them for sampling requests (default = the greedy pin, retune by measurement).
+            static const float t_rth_s = lb::env_get("Q4_TREE_RTH_SAMP") ? (float)std::atof(lb::env_get("Q4_TREE_RTH_SAMP")) : t_rth;
+            static const float t_cth_s = lb::env_get("Q4_TREE_CTH_SAMP") ? (float)std::atof(lb::env_get("Q4_TREE_CTH_SAMP")) : t_cth;
+            static const float t_sib_s = lb::env_get("Q4_TREE_SIB_SAMP") ? (float)std::atof(lb::env_get("Q4_TREE_SIB_SAMP")) : t_sib;
+            static const float t_sibmin_s = lb::env_get("Q4_TREE_SIBMIN_SAMP") ? (float)std::atof(lb::env_get("Q4_TREE_SIBMIN_SAMP")) : t_sibmin;
+            static const float t_fast_s = lb::env_get("Q4_TREE_FAST_SAMP") ? (float)std::atof(lb::env_get("Q4_TREE_FAST_SAMP")) : t_fast;
+            static const int t_kmax_s = lb::env_get("Q4_TREE_KMAX_SAMP") ? std::clamp(std::atoi(lb::env_get("Q4_TREE_KMAX_SAMP")), 1, 14) : t_kmax;
+            static const int t_kmax_hi_s = lb::env_get("Q4_TREE_KMAX_HI_SAMP") ? std::clamp(std::atoi(lb::env_get("Q4_TREE_KMAX_HI_SAMP")), 0, 12) : t_kmax_hi;
+            static const int t_depth_s = lb::env_get("Q4_TREE_DEPTH_SAMP") ? std::clamp(std::atoi(lb::env_get("Q4_TREE_DEPTH_SAMP")), 1, 8) : t_maxdepth;
             static const float h_mtp_stop = lb::env_get("HYBRID_MTP_STOP") ? (float)std::atof(lb::env_get("HYBRID_MTP_STOP")) : 0.45f;
             static const float h_e3_stop = lb::env_get("EAGLE3_STOP") ? (float)std::atof(lb::env_get("EAGLE3_STOP")) : 0.20f;
             static const float h_e3_cum = lb::env_get("EAGLE3_CUM") ? (float)std::atof(lb::env_get("EAGLE3_CUM")) : 0.08f;
             static const int h_e3_max = lb::env_get("HYBRID_E3_MAX") ? std::clamp(std::atoi(lb::env_get("HYBRID_E3_MAX")), 0, 10) : 4;
+            static const float h_e3_stop_s = lb::env_get("EAGLE3_STOP_SAMP") ? (float)std::atof(lb::env_get("EAGLE3_STOP_SAMP")) : h_e3_stop;
+            static const float h_e3_cum_s = lb::env_get("EAGLE3_CUM_SAMP") ? (float)std::atof(lb::env_get("EAGLE3_CUM_SAMP")) : h_e3_cum;
             static const int h_kmax = lb::env_get("HYBRID_KMAX") ? std::clamp(std::atoi(lb::env_get("HYBRID_KMAX")), 1, 14) : 12;
             const int kcap = std::max(0, std::min({h_kmax, 14, room - 1, opt.max_new_tokens - st.generated_tokens - 1}));
             static const int h_ng_first = lb::env_get("HYBRID_NG_FIRST") ? std::clamp(std::atoi(lb::env_get("HYBRID_NG_FIRST")), 0, 12) : 0;
@@ -675,7 +710,9 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
             int mtp_ids[3] = {-1, -1, -1};
             float mtp_ps[3] = {0.f, 0.f, 0.f};
             if (!(q4_tree && q4_tree_nomtp && greedy) && !mt.empty() && (kcap > 0 || (int)mt.size() >= 16)) {
-                const bool want = kcap > 0 && !ng_taken;
+                // e3_only (VELTRA_EAGLE3_SAMP_MTP=0): the step still runs - the MTP block's K/V for the committed
+                // positions must stay in sync - but its proposal is dropped and EAGLE-3 owns the pass alone.
+                const bool want = kcap > 0 && !ng_taken && !e3_only;
                 const int d1 = m_.mtp_step(mh.data(), mt.data(), (int)mt.size(), mstart, mtp_hn, want, nullptr);
                 mh.clear(); mt.clear(); mstart = n;
                 if (want) {
@@ -709,26 +746,29 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
                     if ((int)ext.size() >= h_ng_first) { for (int t : ext) drafts.push_back(t); m_ng = (int)ext.size(); ng_taken = true; }
                 }
             }
-            if (q4_tree && greedy && !ng_taken && kcap > 0) {
+            if (q4_tree && (greedy || e3_samp) && !ng_taken && kcap > 0) {
                 drafts.clear();
                 m_mtp_k = 0; m_e3_k = 0;
                 const auto tc0 = Clock::now();
                 eag_l3->catch_up(ctx, (int)ctx.size() - 2);
                 const auto td0 = Clock::now();
                 st.eagle3_catchup_s += secs(tc0, td0);
-                const bool fast_root = !q4_tree_nomtp && mtp_ids[0] >= 0 && mtp_ps[0] >= t_fast;
+                const bool fast_root = !q4_tree_nomtp && !e3_only && mtp_ids[0] >= 0 && mtp_ps[0] >= (e3_samp ? t_fast_s : t_fast);
                 int e_ids[4] = {-1, -1, -1, -1};
                 float e_p[4] = {0.f, 0.f, 0.f, 0.f};
                 float e_sp = 0.f;
                 eag_l3->tree_begin(ctx, !fast_root, 3, e_ids, e_p, &e_sp);
-                int k_lim = std::min(t_kmax, kcap);
-                float rth_eff = t_rth, cth_eff = t_cth;
+                int k_lim = std::min(e3_samp ? t_kmax_s : t_kmax, kcap);
+                const float s_rth = e3_samp ? t_rth_s : t_rth, s_cth = e3_samp ? t_cth_s : t_cth;
+                const float s_sib = e3_samp ? t_sib_s : t_sib, s_sibmin = e3_samp ? t_sibmin_s : t_sibmin;
+                const int s_kmax_hi = e3_samp ? t_kmax_hi_s : t_kmax_hi, s_depth = e3_samp ? t_depth_s : t_maxdepth;
+                float rth_eff = s_rth, cth_eff = s_cth;
                 if (t_adapt > 0 && e3_ema < 0.55) {
                     rth_eff += 0.04f;
                     cth_eff += 0.08f;
                     k_lim = std::min(k_lim, 3);
                 }
-                const int k_lim_hi = (t_kmax_hi > k_lim) ? std::min(t_kmax_hi, kcap) : k_lim;
+                const int k_lim_hi = (s_kmax_hi > k_lim) ? std::min(s_kmax_hi, kcap) : k_lim;
                 const int k_lim_max = std::max(k_lim, k_lim_hi);
                 tree_parent.assign(1, -1);
                 tree_depth.assign(1, 0);
@@ -745,7 +785,7 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
                 } else {
                     struct RCand { int tok; float p; };
                     std::vector<RCand> rcands;
-                    if (!q4_tree_nomtp) {
+                    if (!q4_tree_nomtp && !e3_only) {
                         for (int i = 0; i < 3; i++) if (mtp_ids[i] >= 0) rcands.push_back({mtp_ids[i], t_wmtp * mtp_ps[i]});
                     }
                     for (int i = 0; i < 3; i++) {
@@ -761,7 +801,7 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
                                 break;
                             }
                         }
-                        if (!found) rcands.push_back({e_ids[i], (q4_tree_nomtp ? 1.0f : t_we3) * e_p[i]});
+                        if (!found) rcands.push_back({e_ids[i], (q4_tree_nomtp || e3_only ? 1.0f : t_we3) * e_p[i]});
                     }
                     std::sort(rcands.begin(), rcands.end(), [](const RCand& a, const RCand& b) { return a.p > b.p; });
                     for (int i = 0; i < (int)rcands.size() && (int)drafts.size() < std::min(t_rbr, k_lim); i++) {
@@ -780,7 +820,7 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
                     for (int i = 1; i < (int)pq.size(); i++) if (pq[i].reach > pq[best_i].reach) best_i = i;
                     QNode u = pq[best_i];
                     pq.erase(pq.begin() + best_i);
-                    if (u.depth >= t_maxdepth) continue;
+                    if (u.depth >= s_depth) continue;
                     int c_ids[4] = {-1, -1, -1, -1};
                     float c_p[4] = {0.f, 0.f, 0.f, 0.f};
                     float c_sp = 0.f;
@@ -804,7 +844,7 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
                     if (c_ids[1] >= 0 && c_ids[1] != c_ids[0]) {
                         const float p1_eff = (t_sh > 0 && eag_l3->has_stop_head()) ? c_p[1] * (p0_eff / std::max(0.05f, c_p[0])) : c_p[1];
                         const float rp1 = u.reach * p1_eff;
-                        if (c_p[1] >= t_sibmin && rp1 >= cth_eff * t_sib && (int)drafts.size() < k_lim) {
+                        if (c_p[1] >= s_sibmin && rp1 >= cth_eff * s_sib && (int)drafts.size() < k_lim) {
                             drafts.push_back(c_ids[1]);
                             const int tidx = (int)drafts.size();
                             tree_parent.push_back(u.tidx);
@@ -968,7 +1008,7 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
                         if (pa < h_sh_step || cum_e3 < sh_theta) { st.adaptive_stop_passes++; break; }
                     } else {
                         cum_e3 *= (double)p_ej;
-                        if (p_ej < h_e3_stop || cum_e3 < h_e3_cum) { st.adaptive_stop_passes++; break; }
+                        if (p_ej < (e3_samp ? h_e3_stop_s : h_e3_stop) || cum_e3 < (e3_samp ? h_e3_cum_s : h_e3_cum)) { st.adaptive_stop_passes++; break; }
                     }
                     drafts.push_back(tok);
                     prev_tok = tok;
@@ -1226,7 +1266,7 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
                     st.eagle3_steps++;
                     const float dp = p1 - eag_l3->second_p();
                     cum *= (double)p1;
-                    if (p1 < adapt_stop || cum < adapt_cum) { st.adaptive_stop_passes++; break; }
+                    if (p1 < (e3_samp ? e3s_stop : adapt_stop) || cum < (e3_samp ? e3s_cum : adapt_cum)) { st.adaptive_stop_passes++; break; }
                     if (j >= e3_kbase) {
                         if (!(p1 >= adapt_push && dp >= adapt_margin)) break;
                         if (j == e3_kbase) st.adaptive_push_passes++;
@@ -1311,8 +1351,10 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
         }
 
         // ---- Stage C: batched verify through the full model
-        static const bool tree_selftest = lb::env_get("TREE_SELFTEST") && std::atoi(lb::env_get("TREE_SELFTEST")) != 0;
-        if (tree_selftest && !tree_mode && greedy && room >= 7 && opt.max_new_tokens - st.generated_tokens >= 7) {
+        static const int tree_selftest = lb::env_get("TREE_SELFTEST") ? std::atoi(lb::env_get("TREE_SELFTEST")) : 0;
+        // TREE_SELFTEST=2 forces a synthetic tree on sampling passes too (the walk then draws the target row);
+        // =1 keeps the old greedy-only behaviour. The synthetic tree is mostly wrong drafts on purpose.
+        if (tree_selftest && !tree_mode && (greedy || tree_selftest >= 2) && room >= 7 && opt.max_new_tokens - st.generated_tokens >= 7) {
             const int d1 = !drafts.empty() ? drafts[0] : (md[0] >= 0 ? md[0] : 100);
             const int d2 = (d1_alt1 >= 0 && d1_alt1 != d1) ? d1_alt1 : ((d1 + 1) % V);
             const int d3 = drafts.size() >= 2 ? drafts[1] : 101;
@@ -1424,7 +1466,16 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
             win_path.push_back(0);
             while (true) {
                 const float* L = &logits[(size_t)cur * V];
-                const int tgt = (greedy_ids[cur] >= 0) ? greedy_ids[cur] : argmax(L, V);
+                // Greedy: the row's argmax decides which child to follow. Sampling: draw tgt FROM THE ROW.
+                // The tree path to `cur` is exactly the committed prefix, so row `cur` is the verified target
+                // distribution at this position: drawing tgt from it (temperature / top_k / top_p apply through
+                // sampling_probs) and following the child that carries that id emits target-distributed tokens, and a
+                // child is continued with only its own target probability. Same rule as one-hot chain acceptance
+                // (accept d with p(d), else draw (p - 1_d)+), applied to a tree. It consumes one rng draw per visited
+                // node, so the text is not identical to draft-free sampling at the same seed - its marginal is.
+                int tgt;
+                if (greedy) tgt = (greedy_ids[cur] >= 0) ? greedy_ids[cur] : argmax(L, V);
+                else { sampling_probs(L, V, opt.sampling, p); tgt = sample_from(p, rng); }
                 int next_node = -1;
                 for (int u = cur + 1; u < Kd + 1; u++) {
                     if (tree_parent[u] == cur && in[u] == tgt) { next_node = u; break; }
@@ -1726,6 +1777,11 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
                      ta_ov_n ? ta_duniq_alt_sum / ta_ov_n : 0.0, ta_ov_n ? ta_duniq_chain_sum / ta_ov_n : 0.0);
     }
     if (eag_l3) {
+        std::fprintf(stderr, "[eagle3-l3] sampling=%d verify_passes=%d generated=%d e3_drafted=%d e3_accepted=%d accept_per_pass=%.2f "
+                             "draft_ms=%.1f catchup_ms=%.1f steps=%ld\n",
+                     !greedy, (int)st.verify_passes, (int)st.generated_tokens, st.eagle3_drafted, st.eagle3_accepted,
+                     st.verify_passes ? (double)st.accepted / st.verify_passes : 0.0,
+                     st.eagle3_draft_s * 1000.0, st.eagle3_catchup_s * 1000.0, st.eagle3_steps);
         m_.aux_layers.clear();
         eag_l3->set_history(ctx);
     }

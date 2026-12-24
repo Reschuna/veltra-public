@@ -1,0 +1,64 @@
+{
+  "label": "stock",
+  "model": "Qwen/Qwen4-35B-A3B",
+  "reps": 3,
+  "max_tokens": 128,
+  "load_start": 3.28759765625,
+  "contexts": {
+    "ctx0": {
+      "prompt_tokens": 65,
+      "completion_tokens": 128,
+      "decode_tok_s": 21.7,
+      "pp_tok_s": 126.67,
+      "prefill_s": 0.51,
+      "wall_s": 6.41,
+      "decode_all": [
+        21.24,
+        21.7,
+        21.83
+      ],
+      "completion_all": [
+        128,
+        128,
+        128
+      ]
+    },
+    "ctx500": {
+      "prompt_tokens": 527,
+      "completion_tokens": 128,
+      "decode_tok_s": 23.54,
+      "pp_tok_s": 140.07,
+      "prefill_s": 3.76,
+      "wall_s": 9.21,
+      "decode_all": [
+        22.53,
+        23.54,
+        23.99
+      ],
+      "completion_all": [
+        128,
+        128,
+        128
+      ]
+    },
+    "ctx2000": {
+      "prompt_tokens": 2091,
+      "completion_tokens": 128,
+      "decode_tok_s": 21.84,
+      "pp_tok_s": 144.22,
+      "prefill_s": 14.61,
+      "wall_s": 20.47,
+      "decode_all": [
+        21.84,
+        22.51,
+        21.45
+      ],
+      "completion_all": [
+        128,
+        128,
+        128
+      ]
+    }
+  },
+  "load_end": 7.513671875
+}

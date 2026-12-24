@@ -66,6 +66,46 @@ Tried on this model and dropped, most of them against a rule written down before
 | Zeroing small activations (`--teal-sparsity`) | no speed: 33% zeros left only 0.017% of the 32-column weight blocks entirely zero |
 | A table-lookup kernel for 2-bit weights | fewer cycles in cache (1.49 against 3.05 per 32 weights), no gain with 8 threads limited by memory |
 
+## EAGLE-3 drafting under temperature sampling (`VELTRA_EAGLE3_SAMP`, 2026-12-22)
+
+The tree verifier follows the target's argmax, so the L3 EAGLE-3 drafter (`--eagle3-draft`) was refused
+at `temperature > 0` and only the MTP head drafted there. Drawing the target row at each tree node and
+following the child that carries the drawn token — instead of taking the row's argmax — keeps the
+output marginal equal to plain sampling: one rng draw per emitted token in both arms, and every
+emitted token comes out of a verified row. Greedy passes stay bit-identical, and with the flag off the
+new build reproduces the old build's sampling output token for token.
+
+Under sampling the drafter's acceptance drops from 49 % (greedy) to 38-41 %, and the speed effect is
+proportionally small: at the greedy tree pins the difference is inside the run-to-run spread. Widening
+the tree for sampling (`VELTRA_Q4_TREE_KMAX_SAMP=6`, `_RTH_SAMP=0.30`, `_CTH_SAMP=0.35`) measures
++2.6 % mean over 12 paired prompt x seed cells (median +2.1 %, range −5.8 % to +12.1 %), tokens per
+verify pass 1.74 → 1.85; widening it further (`KMAX 10`, `0.22/0.22`, depth 7) cancels out. Running
+EAGLE-3 without the MTP root candidates sits 2.6 % below the draft-free baseline even though its own
+drafts land more often (60 % against 38 %): it is the union of both proposals that pays. Arm B (draw
+the draft from the drafter's own `q`, accept with `min(1, p/q)`) was not rebuilt — the same trade lost
+~10 % for the MTP head on 2026-12-17. Data and method:
+[benchmarks/results/eagle3-sampling-2026-12-22/SAMPLING_RESULTS.md](../benchmarks/results/eagle3-sampling-2026-12-22/SAMPLING_RESULTS.md).
+
+`--eagle3-draft` was a `veltra-gen` flag while this was measured, so none of it reached a served model.
+It is a `veltra-server` flag now (`veltra serve` forwards it): server-wide, no request field, path checked
+at startup. The tree code is the same in both paths (`Engine::generate` -> `SpecDecoder`).
+
+Deployed to the NAS on 2026-12-22 (image `0.3.21-e3samp`) and measured there — **negative on the served
+prod launch, the drafter stays off.** Served bank (code/math/text/long, 256 tokens, seeds pinned, 2 reps),
+mean tok/s: without the drafter 31,52 greedy / 31,03 sampling; with the tree 28,1-29,4 greedy and
+28,0-31,3 sampling across five pin settings, including a narrow MTP-first tree
+(`Q4_TREE_FAST=0.95`, `Q4_TREE_ADAPT=1`, `KMAX 2`, `DEPTH 3`) at 28,23 / 29,05.
+
+It is *not* the model file: in a throwaway container with the settings above (`--ctx 16384`, the bench ENV
+stack, no `config.json`) the same flag on the **same** `-mtpfcf16` file paid +15.3 % greedy / +3.0 %
+sampling (23,76 -> 27,39 and 26,85 -> 27,66). It is the production launch: there the baseline without the
+drafter is ~31 tok/s instead of ~24, and the tree's extra candidates do not pay. Context size is not it
+either (narrow tree at `--ctx 16384` still lost: 29,36 / 29,78 against 31,06 / 30,47 without it). Open
+question: which preset the CLI adds, or which bench ENV (`VELTRA_HCW_*`, `VELTRA_HYBRID_NG_*`) production
+leaves at its code default, makes plain MTP that strong. With the flag off the new build is bit-identical
+to `0.3.20-524merge` on the served path (greedy *and* sampled, seed pinned), so the deploy itself is free.
+Table and both paired arms: [SAMPLING_RESULTS.md §7](../benchmarks/results/eagle3-sampling-2026-12-22/SAMPLING_RESULTS.md).
+
 ## Experimental: GPU offload (not part of this release)
 **Not part of this release and not comparable with the numbers above.** Measured by an external tester on a Linux laptop (AMD Ryzen 7 7435HS
 and NVIDIA RTX 4050 Laptop 6 GB) with Qwen3-1.7B, a dense model: a plain cuBLAS offload of the output head and attention projections,
