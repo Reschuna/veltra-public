@@ -289,7 +289,7 @@ int main(int argc, char** argv) {
                 std::vector<int> out;
                 if (v.find("messages")) {
                     std::vector<ChatMessage> msgs;
-                    for (const auto& m : v["messages"].as_array()) msgs.push_back({m["role"].as_string(""), m["content"].as_string("")});
+                    for (const auto& m : v["messages"].as_array()) msgs.push_back({m["role"].as_string(""), m["content"].as_string(""), m["reasoning_content"].as_string("")});
                     out = apply_chat_template(*tok, cfg.arch, msgs, true, v["thinking"].as_int(0) != 0);
                 } else out = tok->encode(v["text"].as_string(""), false);
                 std::printf("[");

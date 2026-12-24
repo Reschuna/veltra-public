@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <random>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -20,6 +21,15 @@ namespace lb {
 // Applies temperature / top-k / top-p to logits. temperature <= 0 => greedy one-hot.
 void sampling_probs(const float* logits, int V, const SamplingParams& sp, std::vector<float>& out);
 int argmax(const float* v, int n);
+// One speculative step against a verified target row p: accept the draft d with min(1, p(d)/q(d)) - q is
+// nullptr when the draft carries no distribution, i.e. one-hot with q(d)=1 - and continue the chain, or emit a
+// draw from max(p-q,0) renormalized (the residual) and stop. Pointwise min(1,p/q)*q + max(p-q,0) = p, so the
+// emitted token is distributed exactly as p: this is what keeps sampling with speculation distribution-neutral
+// (the Q4 tree walk applies the same rule per node, drawing the row instead of testing it). run_spec_step_selftest() pins the algebra.
+int spec_step(const std::vector<float>& p, const MtpQ* q, int d, std::mt19937_64& rng, bool& accepted);
+// Draws the step above many times for a fixed p (one-hot draft and sparse-q draft) and checks that the emitted
+// histogram equals p and the accept rate equals min(1, p(d)/q(d)) - within 5 sigma of the sampling noise.
+int run_spec_step_selftest(std::string& report);
 // Tokens per prefill forward (--prefill-chunk / LB_PREFILL_CHUNK, default 64): larger chunks stream every weight fewer times.
 int prefill_chunk();
 void set_prefill_chunk(int n);

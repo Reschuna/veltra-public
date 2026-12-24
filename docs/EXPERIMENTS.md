@@ -100,11 +100,14 @@ It is *not* the model file: in a throwaway container with the settings above (`-
 stack, no `config.json`) the same flag on the **same** `-mtpfcf16` file paid +15.3 % greedy / +3.0 %
 sampling (23,76 -> 27,39 and 26,85 -> 27,66). It is the production launch: there the baseline without the
 drafter is ~31 tok/s instead of ~24, and the tree's extra candidates do not pay. Context size is not it
-either (narrow tree at `--ctx 16384` still lost: 29,36 / 29,78 against 31,06 / 30,47 without it). Open
-question: which preset the CLI adds, or which bench ENV (`VELTRA_HCW_*`, `VELTRA_HYBRID_NG_*`) production
-leaves at its code default, makes plain MTP that strong. With the flag off the new build is bit-identical
-to `0.3.20-524merge` on the served path (greedy *and* sampled, seed pinned), so the deploy itself is free.
-Table and both paired arms: [SAMPLING_RESULTS.md §7](../benchmarks/results/eagle3-sampling-2026-12-22/SAMPLING_RESULTS.md).
+either (narrow tree at `--ctx 16384` still lost: 29,36 / 29,78 against 31,06 / 30,47 without it). Carrying
+the bench ENV stack (`VELTRA_HCW_*`, `VELTRA_HYBRID_NG_*`, screening) over to production changes nothing
+(30,46 / 31,60 against 31,52 / 31,03) and the tree loses with it too (29,09 / 29,59); the container with
+the production presets still only reached 26,2, and an idle second model instance costs ~nothing. So the
+tree pays only against a slow baseline, and production is not slow. With the flag off the new build is
+bit-identical to `0.3.20-524merge` on the served path (greedy *and* sampled, seed pinned), so the deploy
+itself is free. Table and all paired arms:
+[SAMPLING_RESULTS.md §7](../benchmarks/results/eagle3-sampling-2026-12-22/SAMPLING_RESULTS.md).
 
 ## Experimental: GPU offload (not part of this release)
 **Not part of this release and not comparable with the numbers above.** Measured by an external tester on a Linux laptop (AMD Ryzen 7 7435HS

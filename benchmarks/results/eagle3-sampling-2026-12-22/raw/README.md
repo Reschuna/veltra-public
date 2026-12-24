@@ -16,3 +16,9 @@ Naming: `out-<row>`, configs are described in ../SAMPLING_RESULTS.md. Same model
 
 `s4b` overlapped with another container on the NAS (contaminated, kept for completeness); `s4b2` is the
 clean rerun used in the tables.
+
+Serve-path rows (the prod-launch comparison in SAMPLING_RESULTS.md §7) are archived as means only: they were
+measured through `veltra-server` on the production host and their per-cell JSON was cleaned off the NAS with
+the test containers. Reproduce them with `bench/harness/e3_srv_bench.py <port> <reps>` against a launch built
+from this tree (the gen-path rows above come from `bench/e3/e3_rows.sh` / `e3_samp_rows.sh`), with `--eagle3-draft <path>` plus the ENV pins from §5 in the serve command. The harness also
+prints the 128-token probe line, which pins the launch's output md5 across arms.

@@ -1,0 +1,14 @@
+FROM debian:bookworm AS build
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends       build-essential cmake ninja-build ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build -j 8 --target veltra veltra-server veltra-selftest veltra-gen
+
+FROM debian:bookworm-slim
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends       ca-certificates curl python3 bubblewrap && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /models /data
+WORKDIR /data
+COPY --from=build /src/build/veltra          /usr/local/bin/veltra
+COPY --from=build /src/build/veltra-server   /usr/local/bin/veltra-server
+COPY --from=build /src/build/veltra-selftest /usr/local/bin/veltra-selftest
+COPY --from=build /src/build/veltra-gen      /usr/local/bin/veltra-gen

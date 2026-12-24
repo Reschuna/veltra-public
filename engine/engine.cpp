@@ -113,6 +113,7 @@ public:
 
     const ModelConfig& config() const override { return cfg_; }
     std::string isa_name() const override { return lb::isa_name(isa_); }
+    bool thinking_enabled() const override { return thinking_; }
 
     std::vector<int> encode(const std::string& text, bool add_special) const override {
         return tok_->encode(text, add_special);
@@ -120,9 +121,10 @@ public:
     std::string decode(const std::vector<int>& ids) const override { return tok_->decode(ids, false); }
 
     std::vector<int> apply_chat_template(const std::vector<ChatMessage>& msgs, bool add_gen) const override {
-        // Qwen3 thinking templates mention enable_thinking; the Instruct-2507 template (no think block) does not -> plain ChatML
-        const bool plain = cfg_.arch == "qwen3" && !cfg_.chat_template.empty() && cfg_.chat_template.find("enable_thinking") == std::string::npos;
-        return lb::apply_chat_template(*tok_, plain ? "chatml" : (cfg_.hybrid() && cfg_.arch == "qwen3" ? "qwen35" : cfg_.arch), msgs, add_gen, thinking_);
+        // Qwen3 thinking templates mention enable_thinking; the Instruct-2507 template (no think block) does not -> plain ChatML;
+        // hybrid Qwen3 (Qwen3.5/3.6) renders the qwen35 template. The server reads the same mapping (effective_template_arch)
+        // to decide where a generation's think block starts.
+        return lb::apply_chat_template(*tok_, lb::effective_template_arch(cfg_.arch, cfg_.chat_template, cfg_.hybrid()), msgs, add_gen, thinking_);
     }
 
     GenStats generate(const std::vector<int>& prompt, const GenOptions& opt, const TokenCallback& cb) override {

@@ -10,6 +10,9 @@ bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 tokens() { "$BIN/veltra-gen" --model "$1" --threads 4 --ids "$IDS" --n 48 "${@:2}" 2>/dev/null | sed -n 's/.*"tokens":\[\([0-9,]*\)\].*/\1/p'; }
 IDS=$(python3 -c "print(','.join(str(3+(i*37)%600) for i in range(90)))")
 
+# Pure string unit tests (think splitter + template mapping): no model needed, runs in a fraction of a second.
+if "$BIN/veltra-selftest" > /tmp/ci_units.log 2>&1; then ok "unit selftests (kernels + think splitter + template mapping)"; else bad "unit selftests"; grep FAIL /tmp/ci_units.log | head -5; fi
+
 for name in ci_dense ci_moe; do
   f=$M/$name.vlt
   # forward (one token at a time) vs forward_batch over a shared prefix: bit-identical logits for B = 1, 4, 8
@@ -36,7 +39,7 @@ if [ "$k1" = "$k1s" ]; then ok "moe-k with speculation is token-exact"; else bad
 # Sampling with speculation must keep the target's output distribution: pooled token marginals over many
 # seeds, drafts on vs off (one-hot copy drafts and neural drafts with their q). The tolerance is the same
 # distance measured between two disjoint seed blocks of the draft-free arm (the sampling noise floor).
-if python3 tests/samp_neutrality.py --bin "$BIN" --model "$M/ci_moe.vlt" --seeds 80; then ok "sampling marginals unchanged by speculation"; else bad "sampling speculation changed the output distribution"; fi
+if python3 tests/samp_neutrality.py --bin "$BIN" --model "$M/ci_moe.vlt" --seeds 240; then ok "sampling marginals unchanged by speculation"; else bad "sampling speculation changed the output distribution"; fi
 
 echo "ci_checks: $fails failures"
 [ $fails -eq 0 ]

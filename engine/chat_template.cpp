@@ -70,14 +70,16 @@ std::string render_qwen3(const std::vector<ChatMessage>& msgs, bool gen, bool th
         if (m.role == "user" || (m.role == "system" && i != 0)) {
             out += "<|im_start|>" + m.role + "\n" + content + "<|im_end|>\n";
         } else if (m.role == "assistant") {
-            std::string reasoning;
+            // A client may send the thinking separately (veltra's reasoning_content split, or another
+            // OpenAI-compatible server); it wins over a think block embedded in content.
+            std::string reasoning = m.reasoning;
             size_t tp = content.find("</think>");
             if (tp != std::string::npos) {
                 // reasoning = content.split('</think>')[0].rstrip('\n').split('<think>')[-1].lstrip('\n')
                 std::string head = strip_nl(content.substr(0, tp), false, true);
                 size_t ot = head.rfind("<think>");
                 if (ot != std::string::npos) head = head.substr(ot + 7);
-                reasoning = strip_nl(head, true, false);
+                if (reasoning.empty()) reasoning = strip_nl(head, true, false);
                 // content = content.split('</think>')[-1].lstrip('\n')
                 size_t lt = content.rfind("</think>");
                 content = strip_nl(content.substr(lt + 8), true, false);
@@ -201,6 +203,24 @@ std::string render_chat_template(const std::string& arch, const std::vector<Chat
 std::vector<int> apply_chat_template(const Tokenizer& tok, const std::string& arch, const std::vector<ChatMessage>& messages,
                                      bool add_generation_prompt, bool enable_thinking) {
     return tok.encode(render_chat_template(arch, messages, add_generation_prompt, enable_thinking), false);
+}
+
+std::string effective_template_arch(const std::string& arch, const std::string& chat_template_jinja, bool hybrid) {
+    if (arch == "qwen3") {
+        // Qwen3 thinking templates mention enable_thinking; the Instruct-2507 template (no think block) does not -> plain ChatML
+        if (!chat_template_jinja.empty() && chat_template_jinja.find("enable_thinking") == std::string::npos) return "chatml";
+        if (hybrid) return "qwen35";   // Qwen3.5 / Qwen3.6: hybrid layer layout renders the qwen35 template
+    }
+    return arch;
+}
+
+bool template_thinks(const std::string& arch) {
+    return arch == "qwen3" || arch == "qwen35" || arch == "qwen4" || arch == "granite";
+}
+
+bool template_prompt_opens_think(const std::string& arch, bool enable_thinking) {
+    // These generation prompts end inside an open <think> block when thinking is on (see render_chat_template).
+    return enable_thinking && (arch == "qwen35" || arch == "qwen4" || arch == "granite");
 }
 
 }  // namespace lb

@@ -1,0 +1,30 @@
+# CI evidence for the sampling-neutrality claims, 2026-12-22, git 8d12645
+# PC, AMD Ryzen 7 5800X; models tests/ci_models/ci_{dense,moe}.vlt (small random-weight CI models, built by tests/make_ci_model.py)
+
+$ veltra-selftest --model tests/ci_models/ci_moe.vlt   # the acceptance algebra, no model needed for this part
+  spec_step one-hot: marginal == p (max dev 0.000872 at id 13, accept 0.134810 / 0.134615)
+  spec_step sparse-q sharper than p: marginal == p (max dev 0.000924 at id 4, accept 0.230128 / 0.230769)
+  spec_step sparse-q flatter than p: marginal == p (max dev 0.000795 at id 12, accept 0.145790 / 0.146154)
+
+$ python3 tests/samp_neutrality.py --bin build --model tests/ci_models/ci_moe.vlt --seeds 240
+info temp: control (two seed blocks of the same arm) G/df 0.8, limit 3.0, df 15
+info temp: rejects 1% of all mass misplaced onto one head id (G/df 1.9)
+ok   temp ngram: G/df=0.4 limit/df=1.9 tv=0.056 n=25524/25779 drafts=1052/150
+ok   temp neural: G/df=1.6 limit/df=1.9 tv=0.090 n=25524/25540 drafts=47239/2361
+info top-k8: control (two seed blocks of the same arm) G/df 2.0, limit 2.9, df 16
+info top-k8: rejects 1% of all mass misplaced onto one head id (G/df 2.2)
+ok   top-k8 ngram: G/df=0.3 limit/df=1.9 tv=0.053 n=25123/25458 drafts=1191/148
+ok   top-k8 neural: G/df=1.1 limit/df=1.9 tv=0.089 n=25123/25120 drafts=46325/2413
+
+$ python3 tests/samp_neutrality.py --bin build --model tests/ci_models/ci_dense.vlt --seeds 240
+info temp: control (two seed blocks of the same arm) G/df 1.4, limit 2.7, df 19
+info temp: rejects 2% of all mass misplaced onto one head id (G/df 3.3)
+ok   temp ngram: G/df=0.2 limit/df=1.9 tv=0.054 n=26880/26870 drafts=2212/391
+ok   temp neural: G/df=0.8 limit/df=1.9 tv=0.083 n=26880/26853 drafts=48644/2956
+info top-k8: control (two seed blocks of the same arm) G/df 1.6, limit 2.7, df 19
+info top-k8: rejects 2% of all mass misplaced onto one head id (G/df 3.4)
+ok   top-k8 ngram: G/df=0.4 limit/df=1.9 tv=0.059 n=26844/26856 drafts=2166/350
+ok   top-k8 neural: G/df=1.0 limit/df=1.9 tv=0.088 n=26844/26693 drafts=48754/2742
+
+$ bash tests/ci_checks.sh build tests/ci_models
+ci_checks: 0 failures

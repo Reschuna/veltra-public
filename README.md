@@ -41,6 +41,19 @@ build/veltra-server --model model.vlt --port 8099 --threads 8
 curl http://127.0.0.1:8099/v1/chat/completions -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"Hello"}]}'
 ```
 
+## Thinking output: `reasoning_content`
+
+Thinking models (Qwen3, Qwen3.5/3.6, Qwen4, Granite; `--thinking 1` is the default) generate a `<think>…</think>`
+block before the answer. Where a model's tokenizer keeps those tags as added (special) tokens, the engine's
+detokenizer skips them; the server recovers the tag from the token id in its callback, so the block boundary
+is visible either way. The server splits it out of the answer text: the stream carries it in `delta.reasoning_content`,
+the JSON reply in `message.reasoning_content`, and `content` holds only the answer — clients that render reasoning
+separately show a thinking block instead of raw tag text. `completion_tokens` and `finish_reason` still count every
+token; `x_telemetry` and `timings` additionally report `thinking_tokens`. `--reasoning-split 0` restores the old
+behaviour (everything stays in `content`); `--thinking 0` and models without a think block reply exactly as before.
+An assistant turn may also be sent back with `reasoning_content` (or `reasoning`/`reasoning_text`); the Qwen template
+puts it into the think block of the prompt again.
+
 ## How to run Qwen3.6-35B-A3B and Qwen4-35B-A3B
 
 *(This answers [issue #5](https://github.com/MrRetslav/veltra-public/issues/5).)*
@@ -206,8 +219,10 @@ start instead of running without the drafter; `GET /v1/veltra/info` reports `eag
 ```sh
 veltra serve qwen4-35b-a3b-q4kxl.vlt --host 0.0.0.0 --port 8082 --threads 8 \
   --eagle3-draft qwen4_eagle3_v5_d_v32768_i2560.e3
-# requests at temperature > 0 need VELTRA_EAGLE3_SAMP=1 too (lossless, but the tree pins want widening:
-# VELTRA_Q4_TREE_KMAX_SAMP=6 VELTRA_Q4_TREE_RTH_SAMP=0.30 VELTRA_Q4_TREE_CTH_SAMP=0.35)
+# requests at temperature > 0 need VELTRA_EAGLE3_SAMP=1 and VELTRA_MTP_SAMP=1 (the verify pass only runs
+# while the MTP head drafts at T>0); the greedy tree pins want widening there:
+# VELTRA_Q4_TREE_KMAX_SAMP=6 VELTRA_Q4_TREE_RTH_SAMP=0.30 VELTRA_Q4_TREE_CTH_SAMP=0.35. Both are off by
+# default and the served measurement was negative - see the table row above.
 ```
 
 ---

@@ -1,0 +1,60 @@
+rep1 code  T=0 tok=256 wall= 7.63 tok/s= 33.57
+rep1 code  T=0.7 tok=256 wall= 7.82 tok/s= 32.72
+rep1 math  T=0 tok=256 wall= 7.79 tok/s= 32.86
+rep1 math  T=0.7 tok=256 wall= 7.36 tok/s= 34.80
+rep1 text  T=0 tok=256 wall= 8.35 tok/s= 30.66
+rep1 text  T=0.7 tok=256 wall= 8.03 tok/s= 31.88
+rep1 long  T=0 tok=256 wall=11.30 tok/s= 22.66
+rep1 long  T=0.7 tok=256 wall=10.33 tok/s= 24.77
+rep2 code  T=0 tok=256 wall= 7.07 tok/s= 36.22
+rep2 code  T=0.7 tok=256 wall= 7.53 tok/s= 34.00
+rep2 math  T=0 tok=256 wall= 7.06 tok/s= 36.26
+rep2 math  T=0.7 tok=256 wall= 7.09 tok/s= 36.12
+rep2 text  T=0 tok=256 wall= 7.46 tok/s= 34.32
+rep2 text  T=0.7 tok=256 wall= 7.48 tok/s= 34.21
+rep2 long  T=0 tok=256 wall= 9.74 tok/s= 26.28
+rep2 long  T=0.7 tok=256 wall= 9.99 tok/s= 25.62
+--- tok/s pro Zelle ---
+code  T=0:  34.90  md5_variants=1
+code  T=0.7:  33.36  md5_variants=1
+long  T=0:  24.47  md5_variants=1
+long  T=0.7:  25.20  md5_variants=1
+math  T=0:  34.56  md5_variants=1
+math  T=0.7:  35.46  md5_variants=1
+text  T=0:  32.49  md5_variants=1
+text  T=0.7:  33.04  md5_variants=1
+MEAN T=0: 31.60
+MEAN T=0.7: 31.77
+@@@
+rep1 code  T=0 tok=256 wall= 8.45 tok/s= 30.30
+rep1 code  T=0.7 tok=256 wall= 9.55 tok/s= 26.81
+rep1 math  T=0 tok=256 wall= 7.77 tok/s= 32.95
+rep1 math  T=0.7 tok=256 wall= 9.61 tok/s= 26.65
+rep1 text  T=0 tok=256 wall= 8.52 tok/s= 30.03
+rep1 text  T=0.7 tok=256 wall= 8.24 tok/s= 31.09
+rep1 long  T=0 tok=256 wall=12.55 tok/s= 20.39
+rep1 long  T=0.7 tok=256 wall=10.74 tok/s= 23.83
+rep2 code  T=0 tok=256 wall= 8.46 tok/s= 30.26
+rep2 code  T=0.7 tok=256 wall= 9.40 tok/s= 27.22
+rep2 math  T=0 tok=256 wall= 8.09 tok/s= 31.65
+rep2 math  T=0.7 tok=256 wall= 9.04 tok/s= 28.32
+rep2 text  T=0 tok=256 wall= 8.10 tok/s= 31.61
+rep2 text  T=0.7 tok=256 wall= 7.85 tok/s= 32.62
+rep2 long  T=0 tok=256 wall=11.16 tok/s= 22.94
+rep2 long  T=0.7 tok=256 wall= 9.72 tok/s= 26.33
+--- tok/s pro Zelle ---
+code  T=0:  30.28  md5_variants=1
+code  T=0.7:  27.02  md5_variants=1
+long  T=0:  21.67  md5_variants=1
+long  T=0.7:  25.08  md5_variants=1
+math  T=0:  32.30  md5_variants=1
+math  T=0.7:  27.48  md5_variants=1
+text  T=0:  30.82  md5_variants=1
+text  T=0.7:  31.85  md5_variants=1
+MEAN T=0: 28.77
+MEAN T=0.7: 27.86
+8
+[eagle3-l3] sampling=0 verify_passes=146 generated=256 e3_drafted=140 e3_accepted=65 accept_per_pass=0.75 draft_ms=179.6 catchup_ms=39.3 steps=193
+[eagle3-l3] request: slot=0 prompt=436 cached=0 sampling T=0.70 -> drafter ON (VELTRA_EAGLE3_SAMP=1, MTP roots on)
+[eagle3-l3] sampling=1 verify_passes=112 generated=256 e3_drafted=184 e3_accepted=78 accept_per_pass=1.29 draft_ms=160.8 catchup_ms=44.8 steps=242
+DONE

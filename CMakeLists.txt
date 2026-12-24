@@ -42,6 +42,7 @@ set(LB_CORE_SRC
   engine/i3_gemv.cpp
   engine/q2k_gemv.cpp
   engine/q2k_selftest.cpp
+  engine/think_split_selftest.cpp
   engine/kernels_x86.cpp
   engine/kernels_neon.cpp
   engine/selftest.cpp

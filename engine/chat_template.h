@@ -23,4 +23,19 @@ std::vector<int> apply_chat_template(const Tokenizer& tok, const std::string& ar
                                      const std::vector<ChatMessage>& messages, bool add_generation_prompt = true,
                                      bool enable_thinking = true);
 
+// ---- think-split helpers (server.cpp routes the generated stream; the selftest pins the mapping) ----
+
+// The template name the engine actually renders for a raw model arch: Qwen3 whose meta chat_template
+// does not mention enable_thinking (Instruct-2507) is plain ChatML; a hybrid Qwen3 (Qwen3.5/3.6 layer
+// layout) renders the qwen35 template. Everything else keeps its arch name.
+std::string effective_template_arch(const std::string& arch, const std::string& chat_template_jinja, bool hybrid);
+
+// Whether this template knows <think>/</think> around reasoning (the others never emit a think block).
+bool template_thinks(const std::string& arch);
+
+// Whether the generation prompt of a thinking-enabled request already contains the opening <think>
+// tag: the generation then starts INSIDE the block and the model never writes the opening tag itself
+// (qwen35/qwen4/granite). qwen3 writes its own <think> and starts outside.
+bool template_prompt_opens_think(const std::string& arch, bool enable_thinking);
+
 }  // namespace lb

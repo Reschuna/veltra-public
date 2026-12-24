@@ -49,7 +49,12 @@ struct ModelConfig {
     int num_full_layers() const { if (layer_full.empty()) return num_layers; int n = 0; for (auto f : layer_full) n += f; return n; }
 };
 
-struct ChatMessage { std::string role, content; };
+struct ChatMessage {
+    std::string role, content;
+    // Thinking text the client sends separately (veltra splits it out of content; other OpenAI-compatible
+    // servers call it reasoning_content). The qwen3 template puts it back into assistant turns that think.
+    std::string reasoning;
+};
 
 // One image of a vision request: RGB8, already decoded (stb_image on the server side). The engine
 // smart-resizes, runs the vision tower and substitutes the embeddings at the <|image_pad|> positions.
@@ -199,6 +204,9 @@ public:
 
     // Positions generate() can hold (KV capacity); prompt + new tokens must stay below it.
     virtual int context_limit() const { return config().max_position_embeddings; }
+    // Whether this engine renders with thinking enabled (the effective value after the THINKING env
+    // override). The server derives the think-split start state from it; default matches --thinking 1.
+    virtual bool thinking_enabled() const { return true; }
     virtual size_t kv_bytes() const { return 0; }   // allocated KV cache
     // True when this instance hands work to a GPU backend (VELTRA_CUDA build with a usable device).
     virtual bool gpu_active() const { return false; }

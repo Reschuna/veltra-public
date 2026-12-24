@@ -76,9 +76,11 @@
 #include <vector>
 
 #include "backend.h"
+#include "chat_template.h"
 #include "cluster.h"
 #include "cpu_topology.h"
 #include "engine.h"
+#include "think_splitter.h"
 #include "vision.h"
 #include "http.h"
 #include <filesystem>
@@ -153,6 +155,7 @@ struct Options {
     int search_n = 1;       // --search-n N: default test-time search width (request field "search_n" overrides; 1 = off)
     int lookup_n = 0;       // --lookup-n K: prompt-lookup (n-gram) drafting with up to K tokens per verify pass (0 = engine default)
     int prefill_chunk = 0;  // --prefill-chunk N: tokens per prefill forward (0 = default 64)
+    int reasoning_split = 1;  // --reasoning-split [0|1]: think blocks go to delta.reasoning_content / message.reasoning_content instead of content (default 1; 0 = legacy behaviour, everything stays in content)
     bool pareto_max = false;
     lb::ApexMode apex = lb::ApexMode::Off;   // --apex / --apex-exact / --apex-turbo: pareto_max + the APEX features (apex_switch.h)
     bool apex_turbo = false;                 // --apex-turbo: --apex + geometric 0.85^t BMASS routing (tau=0.20, min-k=4, edge=4, prot=1, mtp-k=6)
@@ -471,7 +474,17 @@ ChatRequest parse_chat(const Json& root, const Server& srv) {
             const Json* role = present(m, "role");
             if (!role || role->kind != Json::Kind::String || role->str.empty())
                 throw bad_request("each message needs a non-empty string 'role'");
-            cr.messages.push_back(lb::ChatMessage{role->str, message_text(m, &cr.gen.images)});
+            lb::ChatMessage msg;
+            msg.role = role->str;
+            msg.content = message_text(m, &cr.gen.images);
+            // Return path: a client may send an assistant turn's thinking separately (this server's own
+            // reasoning_content split, or another OpenAI-compatible server). Feed it back into the template.
+            if (role->str == "assistant")
+                for (const char* key : {"reasoning_content", "reasoning", "reasoning_text"}) {
+                    const Json* r = present(m, key);
+                    if (r && r->kind == Json::Kind::String) { msg.reasoning = r->str; break; }
+                }
+            cr.messages.push_back(std::move(msg));
         }
     }
 
@@ -568,8 +581,9 @@ std::string usage_json(int prompt, int completion) {
            ",\"total_tokens\":" + itos(prompt + completion) + "}";
 }
 
-std::string timings_json(const lb::GenStats& st, int prompt, int completion, const std::string& isa) {
+std::string timings_json(const lb::GenStats& st, int prompt, int completion, const std::string& isa, int thinking_tokens = -1) {
     const double accept = st.drafted > 0 ? static_cast<double>(st.accepted) / st.drafted : 0.0;
+    const std::string think = thinking_tokens >= 0 ? ",\"thinking_tokens\":" + itos(thinking_tokens) : std::string();
     return "{\"prompt_tokens\":" + itos(prompt) + ",\"completion_tokens\":" + itos(completion) +
            ",\"tokens_per_second\":" + num(st.tokens_per_s) + ",\"prefill_s\":" + num(st.prefill_s) +
            ",\"decode_s\":" + num(st.decode_s) + ",\"drafted\":" + itos(st.drafted) +
@@ -585,7 +599,7 @@ std::string timings_json(const lb::GenStats& st, int prompt, int completion, con
                                          ",\"consensus_ratio\":" + num(st.search_consensus) + ",\"total_tokens\":" + itos(st.search_total_tokens) +
                                          ",\"steps\":" + itos(st.search_steps) + ",\"branches\":" + st.search_detail + "}"
                                    : std::string()) +
-           ",\"isa\":" + q(isa) + "}";
+           think + ",\"isa\":" + q(isa) + "}";
 }
 
 std::string sse(const std::string& json) { return "data: " + json + "\n\n"; }
@@ -640,16 +654,32 @@ private:
 // token callback target, so every token passes through on_token().
 class Reply {
 public:
-    Reply(Server& srv, sock_t c, bool stream, std::vector<std::string> stops)
+    // The think tags as adjacent literals, so each stays one string in the source.
+    static constexpr const char* kOpenTag = "<" "think" ">";
+    static constexpr const char* kCloseTag = "<" "/think" ">";
+
+    void set_think_tag_ids(int open_id, int close_id) { open_id_ = open_id; close_id_ = close_id; }
+
+    Reply(Server& srv, sock_t c, bool stream, std::vector<std::string> stops, bool think_split = false,
+          bool think_start_inside = false)
         : c_(c),
           stream_(stream),
           model_(srv.model_id),
           id_(make_id(srv)),
           created_(static_cast<int64_t>(std::time(nullptr))),
-          filter_(std::move(stops)) {}
+          filter_(std::move(stops)),
+          think_split_(think_split),
+          splitter_(think_start_inside) {}
 
     // Engine callback. Returns false to cancel generation (client gone, or a stop string matched).
-    bool on_token(std::string_view piece) {
+    // One callback per generated token. `token` is the token id: for models whose think tags are added
+    // (special) tokens, the engine's detokenizer drops them and the piece is empty - without the id the
+    // splitter would never see where the block ends. tag_text() turns such an id back into its tag.
+    bool on_token(int token, std::string_view piece) {
+        if (piece.empty()) {
+            if (token == close_id_) piece = kCloseTag;
+            else if (token == open_id_) piece = kOpenTag;
+        }
         clear_socket_error();
         if (lbhttp::peer_gone(c_)) return gone();
         if (!have_first_) {
@@ -658,7 +688,15 @@ public:
         }
         ++tokens_;
         const StopFilter::Step step = filter_.push(piece);
-        if (!emit(step.text)) return gone();
+        if (think_split_) {
+            // One callback per generated token, so a token is thinking when the block was open before it or
+            // opened with it - that also counts the token carrying the tag itself. Text held back at a piece
+            // boundary does not change this (the token was already counted by its state).
+            const bool was_inside = splitter_.inside();
+            const lb::ThinkSplitter::Out out = splitter_.push(step.text);
+            if (was_inside || splitter_.inside()) ++thinking_tokens_;
+            if (!emit_reasoning(out.reasoning) || !emit(out.content)) return gone();
+        } else if (!emit(step.text)) return gone();
         if (step.stop) {
             stop_hit_ = true;
             return false;
@@ -674,8 +712,16 @@ public:
         return ok ? true : gone();
     }
 
-    // Releases text held back for stop-string matching once generation ends normally.
-    bool finish_text() { return emit(filter_.flush()); }
+    // Releases text held back for stop-string matching once generation ends normally. The held text goes
+    // through the splitter first: a tag can sit exactly at that boundary, and dropping it would drop the
+    // last len(stop)-1 characters of the reply.
+    bool finish_text() {
+        const std::string held = filter_.flush();
+        if (!think_split_) return emit(held);
+        const lb::ThinkSplitter::Out mid = splitter_.push(held);
+        const lb::ThinkSplitter::Out out = splitter_.finish();   // an unterminated block stays thinking
+        return emit_reasoning(mid.reasoning + out.reasoning) && emit(mid.content + out.content);
+    }
 
     // Ends an SSE response: finish chunk, usage chunk, [DONE], terminating chunk.
     bool finish_stream(const std::string& finish, const std::string& usage, const std::string& timings) {
@@ -694,16 +740,18 @@ public:
     }
 
     std::string completion_json(const std::string& finish, const std::string& usage, const std::string& timings) const {
+        const std::string reasoning = reasoning_.empty() ? std::string() : ",\"reasoning_content\":" + q(reasoning_);
         return "{\"id\":" + q(id_) + ",\"object\":\"chat.completion\",\"created\":" + itos(created_) +
                ",\"model\":" + q(model_) +
                ",\"choices\":[{\"index\":0,\"text\":" + q(text_) + ",\"message\":{\"role\":\"assistant\",\"content\":" + q(text_) +
-               "},\"finish_reason\":" + q(finish) + "}],\"usage\":" + usage + ",\"timings\":" + timings + "}";
+               reasoning + "},\"finish_reason\":" + q(finish) + "}],\"usage\":" + usage + ",\"timings\":" + timings + "}";
     }
 
     bool client_gone() const { return client_gone_; }
     const std::string& gone_why() const { return gone_why_; }
     bool stop_hit() const { return stop_hit_; }
     int tokens() const { return tokens_; }
+    int thinking_tokens() const { return thinking_tokens_; }
 
 private:
     bool gone() {
@@ -728,14 +776,26 @@ private:
                                           ",\"delta\":{\"content\":" + q(text) + "},\"finish_reason\":null}]}"));
     }
 
+    // Thinking text: its own delta field, never the top-level "text" (that mirrors the answer).
+    bool emit_reasoning(std::string_view text) {
+        if (text.empty()) return true;
+        if (!stream_) {
+            reasoning_.append(text);
+            return true;
+        }
+        return lbhttp::send_chunk(c_, sse(chunk_head() + ",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":" +
+                                          q(text) + "},\"finish_reason\":null}]}"));
+    }
+
     // Live progress: "x_telemetry" on an empty-delta chunk, every kTelemetryEvery tokens.
     bool send_telemetry() {
         const double elapsed = std::chrono::duration<double>(Clock::now() - first_).count();
         const double tps = (tokens_ > 1 && elapsed > 0) ? (tokens_ - 1) / elapsed : 0.0;
+        const std::string think = think_split_ ? ",\"thinking_tokens\":" + itos(thinking_tokens_) : std::string();
         return lbhttp::send_chunk(
             c_, sse(chunk_head() + ",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"x_telemetry\":{"
                                    "\"completion_tokens\":" +
-                        itos(tokens_) + ",\"tokens_per_second\":" + num(tps) + ",\"elapsed_s\":" + num(elapsed) + "}}"));
+                        itos(tokens_) + think + ",\"tokens_per_second\":" + num(tps) + ",\"elapsed_s\":" + num(elapsed) + "}}"));
     }
 
     sock_t c_;
@@ -744,8 +804,13 @@ private:
     std::string id_;
     int64_t created_;
     StopFilter filter_;
-    std::string text_;  // JSON mode accumulates the completion here
+    int open_id_ = -1, close_id_ = -1;  // token ids of the think tags (-1 when the tags are plain text)
+    bool think_split_ = false;        // route the think block to delta.reasoning_content (server option + model arch)
+    lb::ThinkSplitter splitter_{false};   // active only with think_split_; start_inside comes from the generation prompt
+    std::string text_;        // JSON mode accumulates the completion here
+    std::string reasoning_;   // thinking text (non-stream)
     int tokens_ = 0;
+    int thinking_tokens_ = 0;
     bool have_first_ = false;
     Clock::time_point first_{};
     bool client_gone_ = false;
@@ -756,7 +821,26 @@ private:
 void generate_and_reply(Server& srv, sock_t c, const ChatRequest& cr, const std::vector<int>& prompt, bool use_sched = false,
                         std::unique_lock<std::timed_mutex>* gen_lock = nullptr) {
     const int prompt_tokens = static_cast<int>(prompt.size());
-    Reply reply(srv, c, cr.stream, cr.stops);
+    // Think splitting (--reasoning-split, default on): only when the loaded template knows think blocks and this
+    // engine renders with thinking on. The start state comes from the generation prompt: qwen35/qwen4/granite
+    // pre-open <think>, qwen3 writes its own tag. Raw completions have no template, so they never split.
+    bool think_split = false, think_start_inside = false;
+    if (srv.opt.reasoning_split && !cr.raw && srv.engine && srv.engine->thinking_enabled()) {
+        const lb::ModelConfig& cfg = srv.engine->config();
+        const std::string arch = lb::effective_template_arch(cfg.arch, cfg.chat_template, cfg.hybrid());
+        think_split = lb::template_thinks(arch);
+        think_start_inside = think_split && lb::template_prompt_opens_think(arch, true);
+    }
+    Reply reply(srv, c, cr.stream, cr.stops, think_split, think_start_inside);
+    // The think tags of these models are added (special) tokens: the engine's detokenizer skips them, so the
+    // splitter would never see the block end and every token would count as thinking. When the tag encodes to
+    // exactly one id, the token id in the callback identifies it and the tag text is restored. A model whose
+    // tag encodes as plain text needs nothing here (the text already carries it).
+    if (think_split) {
+        const std::vector<int> o = srv.engine->encode(Reply::kOpenTag, false);
+        const std::vector<int> e = srv.engine->encode(Reply::kCloseTag, false);
+        reply.set_think_tag_ids(o.size() == 1 ? o[0] : -1, e.size() == 1 ? e[0] : -1);
+    }
     if (cr.stream && !reply.start_stream()) {
         srv.gens_cancelled++;
         log("client left before the first token");
@@ -773,7 +857,7 @@ void generate_and_reply(Server& srv, sock_t c, const ChatRequest& cr, const std:
         auto job = std::make_shared<BatchJob>();
         job->prompt = prompt;
         job->opt = cr.gen;
-        job->cb = [&reply](int /*token*/, const std::string& piece) { return reply.on_token(piece); };
+        job->cb = [&reply](int token, const std::string& piece) { return reply.on_token(token, piece); };
         srv.sched->submit(job);          // while still holding gen_mu, so the worker's batch sees this job
         if (gen_lock) gen_lock->unlock();
         std::unique_lock<std::mutex> lk(srv.sched->mu);
@@ -789,7 +873,7 @@ void generate_and_reply(Server& srv, sock_t c, const ChatRequest& cr, const std:
         if (gen.search.n > 1) gen.search.keep_going = [c]() { return !lbhttp::peer_gone(c); };
         try {
             st = srv.engine->generate(prompt, gen,
-                                      [&reply](int /*token*/, const std::string& piece) { return reply.on_token(piece); });
+                                      [&reply](int token, const std::string& piece) { return reply.on_token(token, piece); });
         } catch (const std::exception& e) {
             failed = true;
             failure = e.what();
@@ -824,7 +908,7 @@ void generate_and_reply(Server& srv, sock_t c, const ChatRequest& cr, const std:
     const std::string finish = (!reply.stop_hit() && st.finish_reason == "length") ? "length" : "stop";
     const int completion = st.generated_tokens > 0 ? st.generated_tokens : reply.tokens();
     const std::string usage = usage_json(prompt_tokens, completion);
-    const std::string timings = timings_json(st, prompt_tokens, completion, srv.isa);
+    const std::string timings = timings_json(st, prompt_tokens, completion, srv.isa, think_split ? reply.thinking_tokens() : -1);
     if (st.tokens_per_s > 0.0) srv.last_tok_s.store(st.tokens_per_s, std::memory_order_relaxed);
     if (st.decode_s > 0.0) {
         double prev = srv.decode_s_sum.load(std::memory_order_relaxed);
@@ -2107,9 +2191,12 @@ bool forward_chat_to_cluster(Server& srv, sock_t c, const lbhttp::Request& req) 
             send_error(c, ApiError{502, "server_error", "cluster node " + node + " sent no valid JSON completion", "upstream_error"});
             return true;
         }
-        std::string content, finish = "stop";
+        std::string content, reasoning, finish = "stop";
         if (const Json* ch = resp.get("choices"); ch && ch->kind == Json::Kind::Array && !ch->items.empty()) {
-            if (const Json* msg = ch->items[0].get("message")) content = json_get_str(*msg, "content");
+            if (const Json* msg = ch->items[0].get("message")) {
+                content = json_get_str(*msg, "content");
+                reasoning = json_get_str(*msg, "reasoning_content");   // keep the node's think split intact
+            }
             const std::string fr = json_get_str(ch->items[0], "finish_reason");
             if (!fr.empty()) finish = fr;
         }
@@ -2125,9 +2212,14 @@ bool forward_chat_to_cluster(Server& srv, sock_t c, const lbhttp::Request& req) 
         const std::string head = "{\"id\":" + q(id) + ",\"object\":\"chat.completion.chunk\",\"created\":" +
                                  itos(created ? created : static_cast<long long>(std::time(nullptr))) + ",\"model\":" + q(model) +
                                  ",\"x_veltra_node\":" + q(node);
+        const std::string think_chunk = reasoning.empty()
+                                            ? std::string()
+                                            : sse(head + ",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":" + q(reasoning) +
+                                                                                     "},\"finish_reason\":null}]}");
         const bool sent =
             lbhttp::send_sse_head(c) &&
             lbhttp::send_chunk(c, sse(head + ",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}")) &&
+            (think_chunk.empty() || lbhttp::send_chunk(c, think_chunk)) &&
             lbhttp::send_chunk(c, sse(head + ",\"choices\":[{\"index\":0,\"text\":" + q(content) + ",\"delta\":{\"content\":" + q(content) +
                                       "},\"finish_reason\":null}]}")) &&
             lbhttp::send_chunk(c, sse(head + ",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":" + q(finish) + "}]}")) &&
@@ -2954,6 +3046,8 @@ void usage(std::FILE* f) {
                  "  --screen-head [0|1|2]  greedy head scored from a 4-bit (1) or 2-bit (2) copy + exact re-scoring of the few surviving rows (int8 heads only; ~4 ms/token faster, probabilistic 6-sigma margin)\n"
                  "  --screen-sigma2 S  margin of the 2-bit screener in sigmas (default 7)\n"
                  "                       greedy requests only (temperature 0 or absent, no top_p < 1 / top_k); sampled requests always score every id exactly\n"
+                 "  --reasoning-split [0|1]  think blocks of thinking models go to delta.reasoning_content / message.reasoning_content instead of content\n"
+                 "                       (default 1; 0 = legacy behaviour: the whole generation stays in content). completion_tokens still counts all tokens.\n"
                  "  --exact-head [0|1]  lossless greedy head over all ids (default on for f16 heads on desktop; 0 disables)\n"
                  "  --head-vocab N        only token ids < N (plus eos/special ids 151643..151699 and --head-vocab-file ids) get logits\n"
                  "  --head-vocab-file P   text file of token ids (one per line or comma/space separated) added to the head vocabulary\n"
@@ -3191,6 +3285,10 @@ ArgResult parse_args(int argc, char** argv, Options& o, std::string& err) {
             int v = 1;
             if (i + 1 < argc && (std::string(argv[i + 1]) == "0" || std::string(argv[i + 1]) == "1")) v = argv[++i][0] - '0';
             o.eng.enable_thinking = v;
+        } else if (a == "--reasoning-split") {   // think blocks -> delta.reasoning_content (default 1; 0 = legacy: everything in content)
+            int v = 1;
+            if (i + 1 < argc && (std::string(argv[i + 1]) == "0" || std::string(argv[i + 1]) == "1")) v = argv[++i][0] - '0';
+            o.reasoning_split = v;
         } else if (a == "--mode") {   // strict (default) | turbo: MoE expert pruning in decode
             const char* v = next();
             if (!v) return ArgResult::Error;

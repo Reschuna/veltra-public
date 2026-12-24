@@ -92,6 +92,89 @@ static int sample_from(const std::vector<float>& p, std::mt19937_64& rng) {
     return last;
 }
 
+int spec_step(const std::vector<float>& p, const MtpQ* q, int d, std::mt19937_64& rng, bool& accepted) {
+    const float pd = p[d];
+    const float qdv = q ? q->at(d) : 1.f;   // one-hot draft: q(d) = 1
+    const double u = std::uniform_real_distribution<double>(0.0, 1.0)(rng);
+    if (qdv > 0.f && u < std::min(1.0, (double)pd / qdv)) { accepted = true; return d; }
+    accepted = false;
+    // residual distribution max(p - q, 0), renormalized - in a reused buffer (v1 allocated V floats per
+    // rejection) and corrected only on q's sparse support (outside p's support, max(p-q,0) = p, and 0 for one-hot).
+    static thread_local std::vector<float> resid;
+    resid.assign(p.begin(), p.end());
+    if (!q) resid[d] = 0.f;
+    else for (int j = 0; j < q->n; j++) { const float v = p[q->id[j]] - q->p[j]; resid[q->id[j]] = v > 0.f ? v : 0.f; }
+    double s = 0;
+    for (size_t j = 0; j < resid.size(); j++) s += resid[j];
+    if (s <= 0) resid = p; else for (auto& x : resid) x = (float)(x / s);
+    return sample_from(resid, rng);
+}
+
+int run_spec_step_selftest(std::string& report) {
+    // Fixed target distribution p over V ids. The step is lossless only for a draft that was drawn FROM q (the
+    // one-hot draft is the degenerate case q(d)=1), so each arm draws d ~ q first. Then the emitted histogram must
+    // equal p and the accept rate must equal sum_k min(p(k), q(k)) - both within 5 sigma of the draw noise. A
+    // residual that forgot to subtract q, a renormalization slip or a swapped accept test fails here instead of
+    // silently biasing text at temperature > 0.
+    constexpr int V = 16, d_fix = 5, N = 400000;
+    std::vector<float> p(V);
+    double tot = 0;
+    for (int k = 0; k < V; k++) { p[k] = (float)(k % 5 + 1) * (k == d_fix ? 7 : 1); tot += p[k]; }
+    for (auto& x : p) x = (float)(x / tot);
+    auto mkq = [](std::initializer_list<std::pair<int, float>> init) {
+        MtpQ q;
+        for (const auto& kv : init) { q.id[q.n] = kv.first; q.p[q.n] = kv.second; q.n++; }
+        return q;
+    };
+    const std::pair<const char*, MtpQ> arms[3] = {
+        {"one-hot", MtpQ()},
+        {"sparse-q sharper than p", mkq({{d_fix, 0.5f}, {2, 0.3f}, {11, 0.2f}})},   // q(d) > p(d): accept < 1
+        {"sparse-q flatter than p", mkq({{d_fix, 0.05f}, {2, 0.1f}, {11, 0.85f}})}, // q(d) < p(d): accept = 1
+    };
+    int fails = 0;
+    for (const auto& arm : arms) {
+        const MtpQ& q = arm.second;
+        const bool use_q = q.n > 0;
+        std::mt19937_64 rng(0x5eedull);
+        std::vector<int> hist(V, 0);
+        long acc = 0;
+        for (int i = 0; i < N; i++) {
+            int d = d_fix;
+            if (use_q) {   // draft id from q's sparse support
+                double u = std::uniform_real_distribution<double>(0.0, 1.0)(rng), c = 0;
+                d = q.id[q.n - 1];
+                for (int j = 0; j < q.n; j++) { c += q.p[j]; if (u < c) { d = q.id[j]; break; } }
+            }
+            bool accepted = false;
+            const int out = spec_step(p, use_q ? &q : nullptr, d, rng, accepted);
+            if (out < 0 || out >= V) { fails++; break; }
+            hist[out]++;
+            acc += accepted ? 1 : 0;
+        }
+        double worst = 0, worst_k = -1;
+        for (int k = 0; k < V; k++) {
+            const double obs = (double)hist[k] / N, sd = std::sqrt(std::max(obs * (1 - obs), 1e-9) / N);
+            const double dev = std::fabs(obs - (double)p[k]);
+            if (dev > worst) { worst = dev; worst_k = k; }
+            if (dev > 5.0 * sd + 1e-5) { fails++; report += "  FAIL spec_step " + std::string(arm.first) + ": id " + std::to_string(k) +
+                                                             " emitted " + std::to_string(obs) + " vs p " + std::to_string(p[k]) + "\n"; }
+        }
+        double want_acc = 0;   // sum_k min(p(k), q(k)) over q's support (one-hot: min(p(d), 1) = p(d))
+        if (use_q) for (int j = 0; j < q.n; j++) want_acc += std::min((double)p[q.id[j]], (double)q.p[j]);
+        else want_acc = p[d_fix];
+        const double got_acc = (double)acc / N;
+        const double asd = std::sqrt(std::max(want_acc * (1 - want_acc), 1e-9) / N);
+        if (std::fabs(got_acc - want_acc) > 5.0 * asd + 1e-5) {
+            fails++;
+            report += "  FAIL spec_step " + std::string(arm.first) + ": accept rate " + std::to_string(got_acc) +
+                      " vs sum min(p,q) " + std::to_string(want_acc) + "\n";
+        }
+        report += "  spec_step " + std::string(arm.first) + ": marginal == p (max dev " + std::to_string(worst) + " at id " +
+                  std::to_string((int)worst_k) + ", accept " + std::to_string(got_acc) + " / " + std::to_string(want_acc) + ")\n";
+    }
+    return fails;
+}
+
 // ------------------------------------------------------------------------------------ n-gram
 void NgramIndex::index_upto(const std::vector<int>& ctx, size_t limit) {
     limit = std::min(limit, ctx.size());
@@ -262,7 +345,12 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
     static const int e3_samp_mtp = lb::env_get("EAGLE3_SAMP_MTP") ? std::atoi(lb::env_get("EAGLE3_SAMP_MTP")) : 1;
     const bool e3_only = e3_samp && e3_samp_mtp == 0;   // sampling only: greedy passes keep their pins
     EagleDrafter* eag_l3 = nullptr;
-    if (!so.eagle3_draft.empty() && (screen_ok || e3_samp)) {
+    // The L3 drafter feeds the Q4 tree verify, which only exists for the hybrid model (tree-masked attention and
+    // path state live in the hybrid forward), and at temperature > 0 the verify only runs while the MTP head is
+    // on (VELTRA_MTP_SAMP>0) - loading it in either case burned memory in the drafter's aux rows and logged a
+    // drafter that never proposed anything.
+    const bool e3_usable = cfg.hybrid() && mtp_on;
+    if (!so.eagle3_draft.empty() && (e3_usable && (screen_ok || e3_samp))) {
         static std::unique_ptr<EagleDrafter> l3_inst;
         static std::string l3_path;
         static Transformer* l3_owner = nullptr;
@@ -299,6 +387,15 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
         }
     }
     const bool hybrid_e3 = (eag_l3 != nullptr && mtp_on);
+    if (!so.eagle3_draft.empty() && !e3_usable) {
+        static bool warned = false;
+        if (!warned) {
+            warned = true;
+            std::fprintf(stderr, "[eagle3-l3] drafter idle for this request: it needs the hybrid model and "
+                                 "an active MTP head%s\n",
+                         e3_samp ? " (at temperature > 0 that means VELTRA_MTP_SAMP=1 or 2)" : "");
+        }
+    }
     const double tst0 = (double)m_.moe_stat_tokens(), tss0 = m_.moe_avg_experts() * tst0;
 
     // ---- prefill all but the last prompt token
@@ -1354,7 +1451,16 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
         static const int tree_selftest = lb::env_get("TREE_SELFTEST") ? std::atoi(lb::env_get("TREE_SELFTEST")) : 0;
         // TREE_SELFTEST=2 forces a synthetic tree on sampling passes too (the walk then draws the target row);
         // =1 keeps the old greedy-only behaviour. The synthetic tree is mostly wrong drafts on purpose.
-        if (tree_selftest && !tree_mode && (greedy || tree_selftest >= 2) && room >= 7 && opt.max_new_tokens - st.generated_tokens >= 7) {
+        // It needs the hybrid Q4 verifier: on a plain model the tree rows are not masked from each other and
+        // there is no path state to compact, so the hook used to abort with "hyb_commit_path: invalid n_keep".
+        if (tree_selftest && !hybrid_e3) {
+            static bool warned = false;
+            if (!warned) {
+                warned = true;
+                std::fprintf(stderr, "[tree-selftest] TREE_SELFTEST needs the hybrid Q4 verifier "
+                                     "(--eagle3-draft + VELTRA_Q4_TREE=1); hook ignored\n");
+            }
+        } else if (tree_selftest && !tree_mode && (greedy || tree_selftest >= 2) && room >= 7 && opt.max_new_tokens - st.generated_tokens >= 7) {
             const int d1 = !drafts.empty() ? drafts[0] : (md[0] >= 0 ? md[0] : 100);
             const int d2 = (d1_alt1 >= 0 && d1_alt1 != d1) ? d1_alt1 : ((d1 + 1) % V);
             const int d3 = drafts.size() >= 2 ? drafts[1] : 101;
@@ -1490,7 +1596,10 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
                     break;
                 }
             }
-            m_.hyb_commit_path(win_path.data(), (int)win_path.size());
+        // Hybrid models only: the DeltaNet/PLE state has to be compacted along the winning path. A plain
+        // model has no such state - and no tree-masked attention for sibling rows either, which is why the
+        // whole tree verify is hybrid-only (see the TREE_SELFTEST guard above).
+        if (hybrid_e3) m_.hyb_commit_path(win_path.data(), (int)win_path.size());
         } else {
         for (int i = 0; i < Kd; i++) {
             const float* L = &logits[(size_t)i * V];
@@ -1523,21 +1632,10 @@ GenStats SpecDecoder::run(const std::vector<int>& prompt, const GenOptions& opt,
             }
             sampling_probs(L, V, opt.sampling, p);
             const bool onehot = (size_t)i >= qd.size() || qd[i].n == 0;
-            const float pd = p[d];
-            const float qdv = onehot ? 1.f : qd[i].at(d);
-            const double u = std::uniform_real_distribution<double>(0.0, 1.0)(rng);
-            if (qdv > 0.f && u < std::min(1.0, (double)pd / qdv)) { accepted++; emit.push_back(d); continue; }
-            // residual distribution max(p - q, 0), renormalized - in a reused buffer (v1 allocated V
-            // floats per rejection) and corrected only on q's sparse support (outside p's support,
-            // max(p-q,0) = p, and 0 for one-hot).
-            static thread_local std::vector<float> resid;
-            resid.assign(p.begin(), p.end());
-            if (onehot) resid[d] = 0.f;
-            else for (int j = 0; j < qd[i].n; j++) { const float v = p[qd[i].id[j]] - qd[i].p[j]; resid[qd[i].id[j]] = v > 0.f ? v : 0.f; }
-            double s = 0;
-            for (int j = 0; j < V; j++) s += resid[j];
-            if (s <= 0) resid = p; else for (auto& x : resid) x = (float)(x / s);
-            emit.push_back(sample_from(resid, rng));
+            bool acc = false;
+            const int out = spec_step(p, onehot ? nullptr : &qd[i], d, rng, acc);
+            if (acc) { accepted++; emit.push_back(out); continue; }
+            emit.push_back(out);
             rejected = true;
             break;
         }

@@ -9,6 +9,8 @@
 #include "search.h"
 #include "selftest.h"
 #include "setup_selftest.h"
+#include "speculative.h"
+#include "think_split_selftest.h"
 
 int main(int argc, char** argv) {
     std::string model, report;
@@ -26,6 +28,8 @@ int main(int argc, char** argv) {
     f += lb::run_iq_selftest(report);
     f += lb::search_verifier_selftest(&report);
     f += veltra::run_setup_selftest(report);
+    f += lb::run_spec_step_selftest(report);   // speculative acceptance algebra (sampling must not move the distribution)
+    f += lb::run_think_split_selftest(report);  // reasoning_content split (thinking text out of the answer)
     if (!model.empty()) {
         try {
             f += lb::run_shared_prefix_selftest(model, prompt_len, steps, report);

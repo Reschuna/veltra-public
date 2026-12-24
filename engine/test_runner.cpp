@@ -791,8 +791,8 @@ StepOut step_quality(Run& r) {
         r.check_cancel();
         r.message("vraag " + std::to_string(done + 1) + "/" + std::to_string(cases.size()) + " (" + c->id + ")");
         std::vector<lb::ChatMessage> msgs;
-        if (c->system) msgs.push_back({"system", c->system});
-        msgs.push_back({"user", c->user});
+        if (c->system) msgs.push_back({"system", c->system, ""});
+        msgs.push_back({"user", c->user, ""});
         std::string text, why;
         bool ok = false;
         int tokens = 0;

@@ -7,7 +7,8 @@ port 8082 was running the whole time and was not touched; the rows are `veltra-g
 throwaway containers, i.e. gen-path numbers like the `m*` rows in
 [../nas-update-2026-12-18/E3_RESULTS.md](../nas-update-2026-12-18/E3_RESULTS.md), not server numbers.
 
-Method: the `STACK` + `TREE` + `SAMP` env stack of `e3_rows.sh`, 4 prompts (code / math / de-text /
+Method: the `STACK` + `TREE` + `SAMP` env stack of [`../../../bench/e3/arms.sh`](../../../bench/e3/arms.sh)
+(and `bench/e3/e3_rows.sh` / `e3_samp_rows.sh`, which name the rows), 4 prompts (code / math / de-text /
 log-summarise), `n=256`, `temp=0.7`, `DG_WARM=1`, 3 reps, median per prompt, mean over prompts, seed
 per row as labelled. Rows differ only in the envs listed. The same rows at two or three seeds give
 the paired deltas at the bottom — the seed-to-seed spread of these cells is ±3 %, so single-row
@@ -59,12 +60,26 @@ The refusal line is gone; instead, per request:
   24/24 run pairs share the first token, most share 3-42 tokens. A wrong rule (accept the proposal
   unconditionally, a missing residual draw, a truncated `q`) breaks the agreement at token 1 or 2 at
   `temp=0.7` instead.
-* **Statistical check in CI:** `tests/samp_neutrality.py` (new) compares the pooled token marginal at
-  `temp=0.7` with drafts on vs off over many seeds — one-hot copy drafts and neural drafts carrying
-  their sparse `q` — against the noise floor measured between two disjoint seed blocks of the
-  draft-free arm. All four combinations pass (`tv(spec,plain)` 0.093-0.105 against a floor of
-  0.091-0.101). The tree walk itself cannot run there: tree verification needs a hybrid model plus an
-  `.e3` drafter, and the CI models are neither.
+* **Algebraic check in CI:** the accept/residual step is `lb::spec_step` and `veltra-selftest` runs it 400k
+  times per arm against a fixed distribution (`run_spec_step_selftest`): with `d ~ q`, the emitted histogram
+  must equal `p` and the accept rate must equal `sum min(p,q)`, for a one-hot draft and two sparse-`q` shapes
+  (`q` sharper and flatter than `p`). Observed max deviation 0.0009, accept rate 0.2301 / 0.2308. Deleting the
+  one-hot subtraction in the residual makes 16 ids fail — verified by mutating the code, not by trusting the test.
+* **Statistical check in CI:** `tests/samp_neutrality.py` compares the pooled token marginal at `temp=0.7`
+  (and at `top_k=8`) with drafts on vs off over 240 seeds — one-hot copy drafts and neural drafts carrying their
+  sparse `q` — with a two-sample G-test at p = 1e-4 over bucketed counts. All four arms pass (G/df 0.3-1.6
+  against a limit of 1.9; the control pair of two seed blocks of the same arm sits at 0.8-2.0). Both spec arms
+  must report `drafted > 0` and `accepted > 0`, because a gate that silently refuses drafts at T>0 passes every
+  distribution test. The run also measures its own power and fails if it degrades: at this sample size it
+  rejects 1% of all probability misplaced onto one id of the head. (The first version compared total variation
+  against 4x the noise floor, which on these wide-support random-weight models accepts any bias up to ~3x the
+  noise — that bound was replaced, not tightened.)
+* **Refactor parity:** the acceptance rule moved into `lb::spec_step` without changing behaviour — 20 paired
+  `veltra-gen` runs (both CI models, greedy and `temp=0.7`, drafts off / n-gram / neural-with-`q`, three seeds)
+  are token-identical between the binary built at `8799e70` and the one with the extraction.
+* The tree walk itself cannot run in CI: tree verification needs a hybrid model plus an `.e3` drafter, and the
+  CI models are neither (`TREE_SELFTEST` says so since `8799e70`). Its distribution rests on the algebra above,
+  the agreement check in the first bullet, and the real-model rows below.
 * `ci_checks.sh build tests/ci_models` on the PC: 0 failures (greedy token-exactness checks included).
 
 ## 3. Throughput (criterion 3): it runs, the gain at `temp=0.7` is small
@@ -110,16 +125,25 @@ VELTRA_EAGLE3_SAMP=1 VELTRA_Q4_TREE_KMAX_SAMP=6 VELTRA_Q4_TREE_RTH_SAMP=0.30 VEL
 
 Expect ~+3 % mean at `temp=0.7` with a wide per-cell spread, not the +5 % of greedy.
 
+Read §7 before using this on a served launch: on the production container these same pins measured **−10 %**,
+and the drafter is off in production because of it. The recommendation above is for the `veltra-gen` path.
+
 ## 6. Caveats and loose ends
 
 * Rows s3b and s4b (first run) overlapped with another container on the NAS and are kept only as
   context; s4b2 is the clean rerun used above (identical counters to s4b, so the overlap cost ~1 %
   throughput and nothing else).
-* Two delegated correctness reviews of the commit did not complete: the first child died with
-  `503 no_ready_model` (laptop device capacity), the retry ran 30 min on `cluster/qwen4-35b-a3b-laptop`
-  and hit the subagent timeout without producing findings. The correctness claims above rest on the
-  in-session reading of the tree verifier (`hyb_commit_path` compacts KV along the winning path, K/V
-  slots are written at `start + row` while RoPE uses `start + depth`) plus the measurements in §2.
+* Two delegated correctness reviews of the first commit did not complete (one child died with
+  `503 no_ready_model`, the retry timed out). A review pass on the merged branch did complete on 22.12. and
+  found the real trap: `VELTRA_EAGLE3_SAMP=1` without `VELTRA_MTP_SAMP>0` drafted nothing while logging
+  "drafter ON" and growing the drafter's aux rows (~25 KB/token) — fixed in `64a1b67`, which also pinned the
+  acceptance algebra and replaced the too-loose TV bound of the neutrality test. What remains untested by
+  automation is the tree walk as a whole (needs a hybrid CI model). The correctness claim rests on the
+  in-session reading of the tree verifier (`hyb_commit_path` compacts KV along the winning path, K/V slots are
+  written at `start + row` while RoPE uses `start + depth`), the selftest above, and the measurements in §2.
+* The +2.6 % in §3 is the best of five pin sets chosen on the same three seeds, and 12 paired cells with
+  sd ≈ 5.8 % give t ≈ 1.5 — the sign of the mean is not solid at that sample size, only the size of the effect
+  (single-digit percent, not the +5 % of greedy) is.
 * The server flag `--eagle3-draft` was added on 2026-12-22 (main `ae6061f`), so these numbers can now
   also be produced by a served model — see §7 for what that did to production.
 
@@ -135,8 +159,18 @@ Deployed as image `0.3.21-e3samp` (main `4864f69`) on the NAS and measured with 
 | drafter + tree, greedy bench pins | 29.36 | 30.35 |
 | drafter + tree, sampling drafting off | 28.13 | 31.27 |
 | drafter + tree, code default pins | 28.89 | 29.54 |
+| **same pair re-measured with archived raw rows** | **28.77** | **27.86** (baseline of that block: 31.60 / 31.77) |
 
-The tree costs 7-11 % here instead of paying — but **not because of the model file**. Re-running the same
+The last row is the pair that now exists as per-request JSON
+([raw/serve-2026-12-22/](raw/serve-2026-12-22/)): production launch measured with the drafter off (31.60
+greedy / 31.77 at `temp=0.7`), app updated to `--eagle3-draft` + `VELTRA_Q4_TREE=1` + the §5 pins, measured
+again (28.77 / 27.86) — **−9.0 % greedy, −12.3 % sampling**, per cell −5.1 % to −22.5 %. Acceptance counters
+from the same run: greedy 65 accepted of 140 drafted (0.75/pass), `temp=0.7` 78 of 184 (1.29/pass), with
+160-180 ms of draft time per 256-token request. Greedy text md5 identical between the two arms; after
+restoring the drafter-free compose, all four greedy cells reproduced the off rows bit-for-bit.
+
+The tree costs 6.8-10.8 % at greedy here (and −9.7 % to +0.8 % at `temp=0.7`, one arm slightly above
+the baseline) instead of paying — but **not because of the model file**. Re-running the same
 container recipe with the *gen* settings (same `.e3`, same tree pins, model `qwen4-35b-a3b-q4kxl.vlt`,
 `--ctx 16384`, gen ENV stack, no `config.json`) and then with the **production model file**
 `qwen4-35b-a3b-q4kxl-mtpfcf16.vlt`, both as on/off pairs inside one throwaway container on port 8098:
@@ -159,6 +193,25 @@ explicitly while production relies on code defaults (`VELTRA_HCW_F1..F6`, `VELTR
 the no-drafter arm is much stronger on the prod launch (23-24 tok/s baseline in the container against
 31 tok/s on prod). The drafter therefore stays off in production; the question is which of those knobs
 makes plain MTP there strong enough that the tree cannot pay for its extra candidates.
+
+Follow-up on 2026-12-22, because "then run production with the bench settings" was the obvious next ask:
+
+| arm (production container, ctx 32768 unless stated) | greedy | temp 0.7 |
+|---|---|---|
+| bench ENV stack (`HCW_F1..F6`, `HCW_MIX`, `HYBRID_NG_*`, `HYBRID_KMAX`, `SCREEN1_*`, `MTP_K*`), no drafter | 30.46 | 31.60 |
+| same stack **plus** the tree with the pins that won in the throwaway container | 29.09 | 29.59 |
+| throwaway container, bench launch, prod file, ctx 16384, **plus** the prod presets from `config.json` | 26.16 | 26.10 |
+| the G2 launch above, with an idle second container holding the same model resident | 29.08 | 30.29 |
+| the G2 launch above, without that second container | 28.91 | 30.04 |
+| untouched production launch (no drafter), four repeats in one day | 31.52 / 30.84 / 31.16 / 30.82 | 31.03 / 30.97 / 31.29 / 30.83 |
+
+So the bench ENV stack is worth nothing on the production launch (within the day's spread), and with it the
+tree still loses. The container's low baseline is only partly the missing presets (26.2 with them against
+23.8 without); an idle second instance costs ~nothing (29.08 / 30.29 against 28.91 / 30.04, same launch).
+The unmodified production launch repeats at 30.8-31.5 greedy in one day (±1 %) — the 28.9 figure first read
+as a reference was itself a drafter-on arm, which is why every arm above carries its own paired reference.
+The pattern holds either way: the tree costs 6-10 % on the production launch and pays only on the slower
+bench launch.
 
 Re-enabling it is one flag plus two ENVs:
 `--eagle3-draft /models/qwen4_eagle3_v5_d_v32768_i2560.e3`, `VELTRA_Q4_TREE=1` (and
